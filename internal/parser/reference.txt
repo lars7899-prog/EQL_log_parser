@@ -1,0 +1,423 @@
+EQParser Parser File Reference
+==============================
+
+Purpose
+-------
+This reference explains what each file under C:\dev\EQParser\internal\parser is for, so new log patterns can be added to the correct file instead of creating duplicate or bloated parser files.
+
+Core Rules
+----------
+- One regex declaration per package. Do not duplicate the same regex variable in multiple files.
+- Regex variables are package-wide because all files are package parser.
+- If a regex already exists in another file, use it there or move it; do not redeclare it.
+- parser.go should remain a dispatcher only.
+- app.go should aggregate parser results only. Do not put regexes in app.go.
+- Specific parsers should run before broad/generic parsers.
+- EventFamily is the broad domain, EventType is the action/outcome.
+- Actor is the responsible entity when known. Target is the affected entity or object.
+- AbilityName is only for named spells, songs, disciplines, AAs, procs, or effects.
+- Special is a short qualifier or secondary context, such as crit flags, item names in trade messages, prices, con text, or cooldown text.
+
+Core Structure
+--------------
+
+models.go
+- Defines shared data structures.
+- Currently contains CombatEvent.
+- Add fields here only if every parser/category may need the data.
+- Do not put regexes or parser logic here.
+
+helpers.go
+- Shared helper functions.
+- Current examples: StripTimestamp(), normalizeName(), optionalMatch().
+- Add only reusable utility functions used by multiple parser files.
+- Do not put log-pattern-specific regexes here.
+
+parser.go
+- Top-level dispatcher.
+- Calls the parseX() functions in the intended order.
+- Keep this file small.
+- Do not add regexes here.
+- Only change ordering here if parser priority needs adjustment.
+
+Recommended dispatcher order:
+1. parseMelee
+2. parseSpell
+3. parseDamage
+4. parseEnvironment
+5. parseHealing
+6. parseCasting
+7. parseChat
+8. parseLoot
+9. parseInventory
+10. parseProgression
+11. parseCrafting
+12. parseTargeting
+13. parseAbilities
+14. parseSocial
+15. parseZone
+16. parseEffects
+17. parseStatus
+18. parseSystem
+19. parseFlavor
+
+Combat / Damage Parsers
+-----------------------
+
+melee.go
+- Physical melee attacks, misses, avoids, ripostes, blocks, parries, dodges, absorbs.
+- Examples:
+  - You kick a phantasm for 156 points of damage.
+  - You try to pierce a phantasm, but miss!
+  - A phantasm tries to slice YOU, but YOU block!
+  - Lord of Ire tries to slash YOU, but YOU block! (Flurry)
+  - You try to cleave a dracoliche, but its magical skin absorbs the blow.
+- Add new physical weapon/skill attack grammar here.
+- If the event is a physical swing/avoid/miss, it belongs here even if it has suffixes like (Flurry), (Riposte), or (Critical).
+
+spell.go
+- Outgoing spell damage, DOT ticks, spell resists, and spellbook/memorization events.
+- Examples:
+  - X hit Y for N points of fire damage by Spell Name.
+  - X has taken N damage from Spell Name.
+  - You resist X's Spell Name!
+  - X resisted your Spell Name!
+  - You forget Spell Name.
+  - Beginning to memorize Spell Name...
+  - You have finished memorizing Spell Name.
+  - Spell set XYZ loaded.
+- Add offensive spell/DOT/resist/spellbar management patterns here.
+- Parsed offensive spell events use EventFamily "spell"; spellbook, scribing, memorization, and spellset events use EventFamily "spell_system".
+- Do not add incoming player damage here; use damage.go.
+
+damage.go
+- Damage taken by the player or target from non-melee or spell-like effects.
+- Examples:
+  - You have taken 100 damage from Rotting Flesh by a dracoliche.
+  - You were hit by non-melee for 10 damage.
+  - YOU are burned by a phantasm's flames for 11 points of non-melee damage!
+  - Dread has taken 56 damage by Blood Siphon Strike.
+- Parsed events use EventFamily "damage"; Actor is the source when known and Target is the damaged entity.
+- Do not add outgoing spell damage here; use spell.go.
+
+healing.go
+- Direct heals, HOT ticks, lifetap-style heal lines if expressed as healing.
+- Examples:
+  - You healed Breaker for 2558 (12600) hit points by Promised Renewal Trigger I. (Critical)
+  - a spectre healed itself for 36 hit points by Specter Lifetap.
+- Parsed events use EventFamily "healing"; Actor is the healer when known and Target is the healed entity.
+
+casting.go
+- Spell casting start/continue/interruption/concentration recovery messages.
+- Examples:
+  - You begin casting Origin.
+  - A spectre begins casting Specter Lifetap.
+  - You regain your concentration and continue your casting.
+  - A dracoliche regains concentration and continues casting.
+  - Cleric of Innoruuk's Superior Healing spell is interrupted.
+  - Voluptuous tries to cast a spell on you, but you are protected.
+- Add cast lifecycle messages here, not spell damage.
+- If it says cast/casting/interrupted/protected from spell cast, it probably belongs here.
+
+Non-Combat Event Parsers
+------------------------
+
+chat.go
+- Player/NPC chat, tells, says, shouts, channel tells, OOC.
+- Examples:
+  - An initiate familiar says, '...'
+  - You say, 'danger'
+  - You tell General:1, '...'
+  - You told Sanrn, '...'
+  - Kire tells General:1, '...'
+  - Cazic-Thule shouts, '...'
+  - Toughdonut says out of character, 'anyone in the quest room ?'
+- Add communication lines here.
+
+loot.go
+- Loot and money from corpses.
+- Examples:
+  - You looted a Crystallized Sulfur from a phantasm's corpse...
+  - --You have looted a Mote of Minor Potential from a dracoliche's corpse.--
+  - You receive 6 platinum, 3 gold, 4 silver and 4 copper from the corpse.
+- Add loot/currency/corpse reward patterns here.
+
+trade.go family
+- Trade interactions are currently parsed in loot.go because the text grammar overlaps with item transfer lines.
+- Parsed events use EventFamily "trade"; item names belong in Special unless the item itself is the primary Target.
+- Examples:
+  - You offered Bat Wing to Merchant Bob.
+  - You complete the trade with Merchant Bob.
+  - Merchant Bob has offered you Bat Wing.
+
+merchant family
+- Merchant purchases, sales, and parcel handoff lines may live in loot.go when their regexes share item-transfer grammar.
+- Parsed events use EventFamily "merchant"; Actor is the buyer/seller/source when known, Target is the merchant or item object, AbilityName is only used for purchased spells.
+
+inventory.go
+- Inventory, depot, item-container restrictions, and item-use receipts.
+- Examples:
+  - You have taken Bat Wing from your personal depot.
+  - You have deposited Bone Chips to your personal depot.
+  - You received Item Name from that item.
+  - Large Bag cannot be moved into Small Bag because it is too big to fit.
+- Add item storage/movement/possession messages here when they are not corpse loot or merchant transactions.
+
+progression.go
+- Kills, experience, achievements, progression milestones that are not ability-system specific.
+- Examples:
+  - You have slain a phantasm!
+  - You gain experience!
+  - You have completed achievement: The Plane of Hate Traveler
+- Add kill/XP/achievement/progression events here.
+- Ability points belong in abilities.go, not progression.go.
+
+crafting.go
+- Item creation, item upgrading, item merge success/failure.
+- Examples:
+  - You have successfully merged two items together to create a new item: DawnFire, Morning Star of Light +3
+  - The item you are trying to add will not work, this mote is not sufficiently powerful to upgrade this item.
+- Add item combine/upgrade/crafting messages here.
+
+targeting.go
+- Target assessment, corpse targeting, target interaction hints.
+- Examples:
+  - Dread scowls at you, ready to attack -- looks like it would wipe the floor with you! (Lvl: 55)
+  - This creature would take an army to defeat!
+  - Targeted (Corpse): a spectre's corpse
+  - Stand close to and right click on the Corpse to try looting it.
+- Add target/difficulty/corpse targeting messages here.
+
+abilities.go
+- Ability system messages, ability points, ability swaps, ability cooldowns.
+- Examples:
+  - You have gained an ability point! You now have 5 ability points.
+  - You will now use Bash instead of Cleave while attacking.
+  - You will no longer use Bash while attacking.
+  - You can use the ability Quick Buff again in 9 minute(s) 59 seconds.
+- Add ability-management messages here.
+- Do not duplicate abilityPointRe in status.go.
+
+social.go
+- Group/social workflow messages.
+- Examples:
+  - Klub invites you to join a group.
+  - To join the group, click on the 'FOLLOW' option, or 'DECLINE' to cancel.
+  - You notify Klub that you agree to join the group.
+  - You have joined the group.
+  - You have been removed from the group.
+- Add group/invite/social workflow lines here.
+
+effects.go
+- Buff/debuff/proc/effect flavor messages and ability/proc visuals that are not direct damage or healing.
+- Examples:
+  - A phantasm begins to bleed profusely!
+  - The promise of divine renewal is fulfilled.
+  - The symbol of Naltron flashes before your eyes.
+  - A dracoliche is protected by a vortex of shadows.
+  - The vortex of shadows fades.
+  - You coat your blades with a stunning agent.
+  - You activate Asp Venom.
+  - Auto attack is on.
+  - A spectre is struck by divine retribution.
+  - Cazic-Thule's skin sparkles like a diamond.
+  - Voluptuous is quickened by the Blessing of Reverence.
+  - Master of Spite's body pulses with energy.
+  - A sudden flare of extraplanar energy pierces your defenses.
+  - The poison dries from the blade.
+  - The spirit of wolf leaves you.
+  - The elemental assault departs.
+- Add buff/debuff/proc/status-effect flavor messages here unless they are better classified as status.go, environment.go, casting.go, damage.go, or abilities.go.
+
+environment.go
+- Environmental hazards and world interactions that affect the player but are not actor-sourced combat.
+- Examples:
+  - YOU are drowning!
+  - You have choked to death, unable to breathe!
+  - A sharp rock falls from the low ceiling, banging you on the head!
+  - You have mud in your eyes.
+- Add trap, drowning, terrain, and other world-hazard text here unless it has numeric damage and belongs in damage.go.
+
+status.go
+- Player/actor state changes, stances, skillups, personal condition changes.
+- Examples:
+  - You feel resolute.
+  - You are burning!
+  - You have become better at Specialize Abjure! (131)
+  - You change your stance.
+  - You assume an offensive stance.
+  - You assume a defensive stance.
+  - You have been diseased.
+  - You can breathe again.
+  - Breaker goes into a berserker frenzy!
+  - Breaker is no longer berserk.
+  - You have been knocked unconscious!
+  - You have been slain by Terror!
+- Add character state changes here.
+- Use effects.go for buff/proc visuals, environment.go for world hazards, and status.go for actor/player state.
+- Do not duplicate abilityPointRe here; ability points belong in abilities.go.
+
+system.go
+- Game/client/system messages that are not zone, chat, loot, combat, social, crafting, targeting, or status.
+- Examples:
+  - Welcome to EverQuest Legends!
+  - The Marketplace is unavailable at this time. Please try again later.
+  - This spell only works on constructs or elementals.
+  - You must first click on the being you wish to attack!
+  - You cannot see your target.
+  - You can't use that command right now...
+  - You can't attack while stunned!
+  - Insufficient Mana to cast this spell!
+  - LOADING, PLEASE WAIT...
+  - Channels: 1=General(...)
+  - Incorrect password for channel X
+  - You are not currently in channel X
+- Add generic client/game informational messages here.
+- Do not add target/corpse messages here if targeting.go covers them.
+- Do not add group messages here if social.go covers them.
+
+zone.go
+- Zone transitions, instance creation, instance availability, zone removal, zone safe point.
+- Examples:
+  - You have entered The Castle of Mistmoore.
+  - You are currently in: Oggok 0 (Normal)
+  - Player Breaker creating instance The Plane of Fear 14715.
+  - The Plane of Fear - Solo is now available to you.
+  - Breaker has been removed from The Plane of Fear - Solo.
+  - Returning to Zone Safe Point. Please wait...
+- Add zone/instance/location lifecycle messages here.
+
+flavor.go
+- Pure flavor text that is not combat, status, effect, loot, system, or zone.
+- Examples:
+  - A scorn banshee's corpse blinks in confusion, obviously surprised that she has met her end at the hands of mere mortals.
+- Use this sparingly.
+- Prefer a more meaningful category if the message has gameplay meaning.
+
+Where To Add New Unknown Lines
+------------------------------
+
+Use this decision tree:
+
+1. Is it physical weapon combat?
+   - Use melee.go.
+
+2. Is it outgoing spell damage, DOT, resist, spellbar/memorization?
+   - Use spell.go.
+
+3. Is it damage taken by the player or a target from an effect?
+   - Use damage.go.
+
+4. Is it healing?
+   - Use healing.go.
+
+5. Is it cast start/continue/interruption/concentration/protected-cast?
+   - Use casting.go.
+
+6. Is it chat/tell/say/shout/OOC/channel speech?
+   - Use chat.go.
+
+7. Is it loot or money from a corpse?
+   - Use loot.go.
+
+8. Is it inventory, depot, item storage, or item movement?
+   - Use inventory.go.
+
+9. Is it XP, kill, achievement, or general progression?
+   - Use progression.go.
+
+10. Is it crafting, item merging, or item upgrade failure/success?
+   - Use crafting.go.
+
+11. Is it targeting, target difficulty, corpse targeting, or target interaction hints?
+   - Use targeting.go.
+
+12. Is it ability points, ability swap, or ability cooldown?
+   - Use abilities.go.
+
+13. Is it group invite/join/remove/social workflow?
+   - Use social.go.
+
+14. Is it a zone/instance/location message?
+   - Use zone.go.
+
+15. Is it environmental hazard/trap/terrain text?
+   - Use environment.go.
+
+16. Is it a buff/debuff/proc/effect visual or effect flavor message?
+   - Use effects.go.
+
+17. Is it a player/actor state change?
+   - Use status.go.
+
+18. Is it general client/game/system info?
+   - Use system.go.
+
+19. Is it pure flavor text with no obvious gameplay meaning?
+   - Use flavor.go.
+
+Refactor Rule
+-------------
+Do not create a new .go file for a new regex unless it represents a truly new parser category.
+Prefer adding to one of the existing category files above.
+
+Duplicate Regex Rule
+--------------------
+A regex variable can only be declared once in package parser.
+If the compiler says "redeclared in this block", find both copies:
+
+Select-String -Path .\internal\parser\*.go -Pattern "regexNameHere"
+
+Then delete or rename the duplicate. Prefer keeping the regex in the file whose category owns it.
+
+Parser Ordering Rule
+--------------------
+Specific parsers should run before generic parsers.
+
+Current intended ordering in parser.go:
+
+1. parseMelee
+2. parseSpell
+3. parseDamage
+4. parseEnvironment
+5. parseHealing
+6. parseCasting
+7. parseChat
+8. parseLoot
+9. parseInventory
+10. parseProgression
+11. parseCrafting
+12. parseTargeting
+13. parseAbilities
+14. parseSocial
+15. parseZone
+16. parseEffects
+17. parseStatus
+18. parseSystem
+19. parseFlavor
+
+If a broad pattern is swallowing lines too early, move it later or make it more specific.
+
+Combat-Suspect Unknown Check
+----------------------------
+Once broad parsing coverage is high, use a temporary "combat-suspect unknown" scan in app.go.
+Flag unknown lines containing words such as:
+- damage
+- hit/hits
+- slash/pierce/kick/bash/crush/claw/bite/backstab
+- miss/dodge/parry/block/riposte
+- resist
+- cast/casting/spell
+- heal/lifetap
+- poison/disease/burn/stun/lacerated
+- struck/wrath
+
+This helps separate unknown gameplay/combat misses from unknown flavor/system spam.
+
+Current Design Goal
+-------------------
+parser.go should remain a dispatcher.
+Category files own regexes and parsing logic.
+app.go should aggregate CombatEvent results and should not contain parser regexes.
+Timestamps should not be stripped permanently; StripTimestamp() is only for message parsing.
+DPS/fight logic needs parsed timestamps preserved separately from message text.

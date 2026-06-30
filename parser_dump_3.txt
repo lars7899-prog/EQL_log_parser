@@ -1,0 +1,195 @@
+
+==================================================
+.\internal\parser\effects.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var divineRetributionRe = regexp.MustCompile(
+	`^(.+?) is struck by divine retribution\.$`,
+)
+
+var damageTakenRe = regexp.MustCompile(
+	`^You have taken (\d+) damage from (.+?) by (.+?)\.$`,
+)
+
+var autoAttackRe = regexp.MustCompile(
+	`^Auto attack is (on|off)\.$`,
+)
+
+var activateRe = regexp.MustCompile(
+	`^You activate (.+?)\.$`,
+)
+
+var coatWeaponRe = regexp.MustCompile(
+	`^You coat your blades in (.+?)\.$`,
+)
+
+var nonMeleeBurnRe = regexp.MustCompile(
+	`^YOU are burned by (.+?)'s (.+?) for (\d+) points? of non-melee damage!$`,
+)
+
+==================================================
+.\internal\parser\remaining_effects.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var bleedProfuselyRe = regexp.MustCompile(
+	`^(.+?) begins to bleed profusely!$`,
+)
+
+var berserkOnRe = regexp.MustCompile(
+	`^(.+?) goes into a berserker frenzy!$`,
+)
+
+var berserkOffRe = regexp.MustCompile(
+	`^(.+?) is no longer berserk\.$`,
+)
+
+var protectedByRe = regexp.MustCompile(
+	`^(.+?) is protected by (.+?)\.$`,
+)
+
+var genericFadeRe = regexp.MustCompile(
+	`^(.+?) fades\.$`,
+)
+
+var summonedRe = regexp.MustCompile(
+	`^You have been summoned!$`,
+)
+
+var staggerRe = regexp.MustCompile(
+	`^(.+?) staggers\.$`,
+)
+
+==================================================
+.\internal\parser\effect_messages.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var effectMessageRe = regexp.MustCompile(
+	`^(.+?)$`,
+)
+
+==================================================
+.\internal\parser\system.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var zoneEnterRe = regexp.MustCompile(
+	`^You have entered (.+?)\.?$`,
+)
+
+var achievementRe = regexp.MustCompile(
+	`^You have completed achievement: (.+?)$`,
+)
+
+var loadingRe = regexp.MustCompile(
+	`^LOADING, PLEASE WAIT\.\.\.$`,
+)
+
+var cannotSeeTargetRe = regexp.MustCompile(
+	`^You cannot see your target\.$`,
+)
+
+var channelListRe = regexp.MustCompile(
+	`^Channels: .+$`,
+)
+
+var channelErrorRe = regexp.MustCompile(
+	`^(Incorrect password for channel .+|You are not currently in channel .+)$`,
+)
+
+var spellRestrictionRe = regexp.MustCompile(
+	`^This spell only works on .+\.$`,
+)
+
+var mustClickAttackRe = regexp.MustCompile(
+	`^You must first click on the being you wish to attack!$`,
+)
+
+==================================================
+.\internal\parser\system_more.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var cantHitFromHereRe = regexp.MustCompile(
+	`^You can't hit them from here\.$`,
+)
+
+var changeStanceRe = regexp.MustCompile(
+	`^You change your stance\.$`,
+)
+
+var defensiveStanceRe = regexp.MustCompile(
+	`^You assume a defensive stance\.$`,
+)
+
+var noLongerFeelRe = regexp.MustCompile(
+	`^You no longer feel (.+?)\.$`,
+)
+
+var instanceCreateRe = regexp.MustCompile(
+	`^Player (.+?) creating instance (.+?) \d+\.$`,
+)
+
+var instanceAvailableRe = regexp.MustCompile(
+	`^(.+?) is now available to you\.$`,
+)
+
+var removedFromInstanceRe = regexp.MustCompile(
+	`^(.+?) has been removed from (.+?)\.$`,
+)
+
+==================================================
+.\internal\parser\kills.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var slainRe = regexp.MustCompile(
+	`^You have slain (.+)!$`,
+)
+
+==================================================
+.\internal\parser\money.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var corpseMoneyRe = regexp.MustCompile(
+	`^You receive .+ from the corpse\.$`,
+)
+
+==================================================
+.\internal\parser\speech.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var youSayRe = regexp.MustCompile(
+	`^You say, '.+'$`,
+)
+
+==================================================
+.\internal\parser\casting_recovery.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var regainConcentrationRe = regexp.MustCompile(
+	`^(.+?) regains concentration and continues casting\.$`,
+)

@@ -1,0 +1,136 @@
+
+==================================================
+.\internal\parser\casting.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var castingBeginRe = regexp.MustCompile(
+	`^You begin casting (.+?)\.?$`,
+)
+
+var castingContinueRe = regexp.MustCompile(
+	`^You regain your concentration and continue your casting\.?$`,
+)
+
+==================================================
+.\internal\parser\casting_npc.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var npcCastingRe = regexp.MustCompile(
+    `^(.+?) begins casting (.+?)\.?$`,
+)
+
+==================================================
+.\internal\parser\heal.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var healDirectRe = regexp.MustCompile(
+	`^(.+?) healed (.+?) for (\d+)(?: \(\d+\))? hit points by (.+?)(?:\. \((.+?)\))?\.$`,
+)
+
+var healHotRe = regexp.MustCompile(
+	`^(.+?) healed (.+?) over time for (\d+)(?: \(\d+\))? hit points by (.+?)(?:\. \((.+?)\))?\.$`,
+)
+
+==================================================
+.\internal\parser\status.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var youFeelRe = regexp.MustCompile(
+	`^You feel (.+?)\.?$`,
+)
+
+var youAreRe = regexp.MustCompile(
+	`^You are (.+?)\.?$`,
+)
+
+var youHaveBecomeBetterRe = regexp.MustCompile(
+	`^You have become better at (.+?) \((\d+)\)$`,
+)
+
+var yourStatusRe = regexp.MustCompile(
+	`^Your (.+?)\.?$`,
+)
+
+var loggingOnRe = regexp.MustCompile(
+	`^Logging to '.+?' is now \*ON\*\.$`,
+)
+
+==================================================
+.\internal\parser\effects.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var divineRetributionRe = regexp.MustCompile(
+	`^(.+?) is struck by divine retribution\.$`,
+)
+
+var damageTakenRe = regexp.MustCompile(
+	`^You have taken (\d+) damage from (.+?) by (.+?)\.$`,
+)
+
+var autoAttackRe = regexp.MustCompile(
+	`^Auto attack is (on|off)\.$`,
+)
+
+var activateRe = regexp.MustCompile(
+	`^You activate (.+?)\.$`,
+)
+
+var coatWeaponRe = regexp.MustCompile(
+	`^You coat your blades in (.+?)\.$`,
+)
+
+var nonMeleeBurnRe = regexp.MustCompile(
+	`^YOU are burned by (.+?)'s (.+?) for (\d+) points? of non-melee damage!$`,
+)
+
+==================================================
+.\internal\parser\chat.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var npcSayRe = regexp.MustCompile(
+	`^(.+?) says, '(.+)'$`,
+)
+
+var tellChannelRe = regexp.MustCompile(
+	`^(.+?) tells (.+?), '(.+)'$`,
+)
+
+==================================================
+.\internal\parser\loot.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var lootRe = regexp.MustCompile(
+	`^You (?:have )?looted (.+)$`,
+)
+
+==================================================
+.\internal\parser\experience.go.old
+==================================================
+package parser
+
+import "regexp"
+
+var experienceRe = regexp.MustCompile(
+	`^You gain experience!?$`,
+)
