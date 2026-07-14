@@ -14,6 +14,10 @@ export function BrowseLogDirectory(arg1) {
   return window['go']['main']['App']['BrowseLogDirectory'](arg1);
 }
 
+export function GetCharacterSpellbook(arg1, arg2) {
+  return window['go']['main']['App']['GetCharacterSpellbook'](arg1, arg2);
+}
+
 export function GetChatSummary(arg1) {
   return window['go']['main']['App']['GetChatSummary'](arg1);
 }
@@ -22,8 +26,16 @@ export function GetCombatEncounters(arg1) {
   return window['go']['main']['App']['GetCombatEncounters'](arg1);
 }
 
+export function GetHistoricalNamedLoot() {
+  return window['go']['main']['App']['GetHistoricalNamedLoot']();
+}
+
 export function GetLiveTailStatus() {
   return window['go']['main']['App']['GetLiveTailStatus']();
+}
+
+export function GetLogCharacterOptions(arg1) {
+  return window['go']['main']['App']['GetLogCharacterOptions'](arg1);
 }
 
 export function GetLootSummary(arg1) {
@@ -42,8 +54,28 @@ export function ImportEntitySeeds() {
   return window['go']['main']['App']['ImportEntitySeeds']();
 }
 
+export function LoadSetupSettings() {
+  return window['go']['main']['App']['LoadSetupSettings']();
+}
+
 export function ReadDeadLetterTail(arg1) {
   return window['go']['main']['App']['ReadDeadLetterTail'](arg1);
+}
+
+export function ResetCharacterDataFiles(arg1, arg2) {
+  return window['go']['main']['App']['ResetCharacterDataFiles'](arg1, arg2);
+}
+
+export function RestartLiveSession() {
+  return window['go']['main']['App']['RestartLiveSession']();
+}
+
+export function SaveSetupSettings(arg1) {
+  return window['go']['main']['App']['SaveSetupSettings'](arg1);
+}
+
+export function SelectGameDirectory(arg1) {
+  return window['go']['main']['App']['SelectGameDirectory'](arg1);
 }
 
 export function SelectLiveLogFile() {
@@ -68,4 +100,8 @@ export function StartLiveTail(arg1) {
 
 export function StopLiveTail() {
   return window['go']['main']['App']['StopLiveTail']();
+}
+
+export function WriteParserHelpEncounter(arg1, arg2) {
+  return window['go']['main']['App']['WriteParserHelpEncounter'](arg1, arg2);
 }

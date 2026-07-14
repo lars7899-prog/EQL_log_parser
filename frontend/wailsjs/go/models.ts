@@ -44,6 +44,100 @@ export namespace main {
 	        this.details = source["details"];
 	    }
 	}
+	export class SpellState {
+	    owned: boolean;
+	    bonusLevel: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SpellState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.owned = source["owned"];
+	        this.bonusLevel = source["bonusLevel"];
+	    }
+	}
+	export class ClassProgress {
+	    primary: boolean;
+	    level: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ClassProgress(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.primary = source["primary"];
+	        this.level = source["level"];
+	    }
+	}
+	export class CharacterData {
+	    classProgress?: Record<string, ClassProgress>;
+	    raceUnlocks?: Record<string, boolean>;
+	    deityUnlocks?: Record<string, boolean>;
+	    spellState?: Record<string, SpellState>;
+	
+	    static createFrom(source: any = {}) {
+	        return new CharacterData(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.classProgress = this.convertValues(source["classProgress"], ClassProgress, true);
+	        this.raceUnlocks = source["raceUnlocks"];
+	        this.deityUnlocks = source["deityUnlocks"];
+	        this.spellState = this.convertValues(source["spellState"], SpellState, true);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CharacterLogOption {
+	    name: string;
+	    lastLogPath: string;
+	    modifiedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CharacterLogOption(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.lastLogPath = source["lastLogPath"];
+	        this.modifiedAt = source["modifiedAt"];
+	    }
+	}
+	export class CharacterSpellbook {
+	    path: string;
+	    spells: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new CharacterSpellbook(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.spells = source["spells"];
+	    }
+	}
 	export class ChatMessage {
 	    time: string;
 	    actor: string;
@@ -133,6 +227,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	export class EncounterSourceInstance {
 	    time: string;
 	    target: string;
@@ -563,6 +658,7 @@ export namespace main {
 	export class LootCount {
 	    name: string;
 	    count: number;
+	    classification?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new LootCount(source);
@@ -572,6 +668,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
 	        this.count = source["count"];
+	        this.classification = source["classification"];
 	    }
 	}
 	export class LootItemSummary {
@@ -612,6 +709,7 @@ export namespace main {
 	}
 	export class LootNPCSummary {
 	    npc: string;
+	    classification: string;
 	    totalDrops: number;
 	    itemTypes: number;
 	    items: LootCount[];
@@ -623,6 +721,7 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.npc = source["npc"];
+	        this.classification = source["classification"];
 	        this.totalDrops = source["totalDrops"];
 	        this.itemTypes = source["itemTypes"];
 	        this.items = this.convertValues(source["items"], LootCount);
@@ -822,6 +921,42 @@ export namespace main {
 	        this.healingActors = this.convertValues(source["healingActors"], EncounterActorTotal);
 	        this.healingTargets = this.convertValues(source["healingTargets"], EncounterIncomingTarget);
 	        this.milestones = this.convertValues(source["milestones"], SessionMilestones);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SetupSettings {
+	    gameDirectory: string;
+	    characterName: string;
+	    sidebarCollapsed: boolean;
+	    characterData?: Record<string, CharacterData>;
+	
+	    static createFrom(source: any = {}) {
+	        return new SetupSettings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gameDirectory = source["gameDirectory"];
+	        this.characterName = source["characterName"];
+	        this.sidebarCollapsed = source["sidebarCollapsed"];
+	        this.characterData = this.convertValues(source["characterData"], CharacterData, true);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

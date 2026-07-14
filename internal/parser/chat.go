@@ -26,6 +26,10 @@ var youSayRe = regexp.MustCompile(
 	`^You say, '(.*)'$`,
 )
 
+var youGuildSayRe = regexp.MustCompile(
+	`^You say to your guild, '(.*)'$`,
+)
+
 var oocSayRe = regexp.MustCompile(
 	`^(.+?) says out of character, '(.+)'$`,
 )
@@ -84,6 +88,10 @@ func parseChat(msg string, rawLine string) *CombatEvent {
 
 	if matches := youSayRe.FindStringSubmatch(msg); matches != nil {
 		return &CombatEvent{EventFamily: "chat", EventType: "say", Actor: "You", SourceKind: "chat", RawLine: rawLine}
+	}
+
+	if matches := youGuildSayRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "chat", EventType: "guild", Actor: "You", SourceKind: "chat", RawLine: rawLine}
 	}
 
 	if matches := youOOCSayRe.FindStringSubmatch(msg); matches != nil {

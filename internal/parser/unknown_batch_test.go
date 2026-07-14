@@ -379,6 +379,20 @@ func TestParseUnknownFeedbackBatch(t *testing.T) {
 		"[Mon Jun 01 13:49:30 2026] Suddenly parano\u200eid, you look at each of your party members. Which one will be corrupted first? Who will die next? Will one of them fail me?",
 		"[Fri Jun 05 09:34:39 2026] That is not a valid command. Please use /\u200ehelp.",
 		"[Tue Jun 16 00:18:11 2026] Glug, glug, glug... You take a sw\u200eig of Short Beer.",
+		"[Thu Jul 02 00:26:42 2026] A howler growls viciously and charges into battle with an echoing howl",
+		"[Thu Jul 02 00:29:45 2026] You say to your guild, 'what level are you now?'",
+		"[Thu Jul 02 00:36:41 2026] You have invited pickle to become a member of the guild.",
+		"[Thu Jul 02 00:36:47 2026] Pickle has accepted your invite to join your guild.",
+		"[Thu Jul 02 00:47:29 2026] You have successfully promoted Sploof.",
+		"[Thu Jul 02 01:30:21 2026] Nephilim is seeded with healing energy.",
+		"[Thu Jul 02 01:30:47 2026] Nephilim is healed from within.",
+		"[Wed Jul 01 11:55:31 2026] Format: /help <class> Where class is one of normal, emote, or guild",
+		"[Wed Jul 01 11:55:31 2026] Normal will display a list of all commands.",
+		"Please check http://www.daybreakgames.com/status for server availability.",
+		"[Thu Jun 25 09:19:09 2026] The zone path window cannot be opened because there is no active path.",
+		"[Thu Jun 25 09:25:23 2026] You left the active zone path, so a new path has been generated starting from The Northern Desert of Ro and ending in Najena.",
+		"[Thu Jun 25 09:43:30 2026] You left the active zone path and the zone guide is unable to generate a path from your current zone to The Northern Desert of Ro 17!",
+		"[Thu Jun 25 10:25:43 2026] Moosh  resumes his patrol, his keyring jangling noisily at his side.",
 	}
 
 	for _, line := range lines {

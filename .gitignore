@@ -1,3 +1,11 @@
 build/bin
+build/exe-installer/payload
+build/msi-staging
 node_modules
 frontend/dist
+.cache/
+*.db
+*.db-shm
+*.db-wal
+eqlog_*.txt
+*.deadletter.txt

@@ -74,6 +74,18 @@ var raidInviteRe = regexp.MustCompile(
 	`^(.+?) has asked you to join the raid: (.+?)\. Would you like to join\?.*$`,
 )
 
+var guildInviteSentRe = regexp.MustCompile(
+	`^You have invited (.+?) to become a member of the guild\.$`,
+)
+
+var guildInviteAcceptedRe = regexp.MustCompile(
+	`^(.+?) has accepted your invite to join your guild\.$`,
+)
+
+var guildPromoteRe = regexp.MustCompile(
+	`^You have successfully promoted (.+?)\.$`,
+)
+
 var whistlesAtRe = regexp.MustCompile(
 	`^(.+?) whistles at (.+?) appreciatively\.$`,
 )
@@ -157,6 +169,18 @@ func parseSocial(msg string, rawLine string) *CombatEvent {
 
 	if matches := raidAddedRe.FindStringSubmatch(msg); matches != nil {
 		return &CombatEvent{EventFamily: "social", EventType: "raid_added", Actor: normalizeName(matches[1]), Target: matches[2], SourceKind: "social", RawLine: rawLine}
+	}
+
+	if matches := guildInviteSentRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "social", EventType: "guild_invite_sent", Actor: "You", Target: normalizeName(matches[1]), SourceKind: "social", RawLine: rawLine}
+	}
+
+	if matches := guildInviteAcceptedRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "social", EventType: "guild_invite_accepted", Actor: normalizeName(matches[1]), Target: "You", SourceKind: "social", RawLine: rawLine}
+	}
+
+	if matches := guildPromoteRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "social", EventType: "guild_promote", Actor: "You", Target: normalizeName(matches[1]), SourceKind: "social", RawLine: rawLine}
 	}
 
 	if matches := declinedGatherRe.FindStringSubmatch(msg); matches != nil {

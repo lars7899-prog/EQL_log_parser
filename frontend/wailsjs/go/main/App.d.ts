@@ -8,11 +8,17 @@ export function ArchiveActiveLogFiles(arg1:string):Promise<main.LogArchiveResult
 
 export function BrowseLogDirectory(arg1:string):Promise<main.LogDirectoryListing>;
 
+export function GetCharacterSpellbook(arg1:string,arg2:string):Promise<main.CharacterSpellbook>;
+
 export function GetChatSummary(arg1:string):Promise<main.ChatSummary>;
 
 export function GetCombatEncounters(arg1:string):Promise<Array<main.EncounterSummary>>;
 
+export function GetHistoricalNamedLoot():Promise<Array<main.LootNPCSummary>>;
+
 export function GetLiveTailStatus():Promise<main.LiveTailStatus>;
+
+export function GetLogCharacterOptions(arg1:string):Promise<Array<main.CharacterLogOption>>;
 
 export function GetLootSummary(arg1:string):Promise<main.LootSummary>;
 
@@ -22,7 +28,17 @@ export function Greet(arg1:string):Promise<string>;
 
 export function ImportEntitySeeds():Promise<main.SeedImportResult>;
 
+export function LoadSetupSettings():Promise<main.SetupSettings>;
+
 export function ReadDeadLetterTail(arg1:string):Promise<Array<string>>;
+
+export function ResetCharacterDataFiles(arg1:string,arg2:string):Promise<Array<string>>;
+
+export function RestartLiveSession():Promise<main.LiveTailStatus>;
+
+export function SaveSetupSettings(arg1:main.SetupSettings):Promise<void>;
+
+export function SelectGameDirectory(arg1:string):Promise<string>;
 
 export function SelectLiveLogFile():Promise<string>;
 
@@ -35,3 +51,5 @@ export function SetLiveLogFile(arg1:string):Promise<string>;
 export function StartLiveTail(arg1:string):Promise<main.LiveTailStatus>;
 
 export function StopLiveTail():Promise<main.LiveTailStatus>;
+
+export function WriteParserHelpEncounter(arg1:string,arg2:main.EncounterSummary):Promise<string>;

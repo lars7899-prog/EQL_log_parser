@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,8 +24,10 @@ import (
 type App struct {
 	ctx context.Context
 
+	liveLifecycleMu    sync.Mutex
 	liveMu             sync.Mutex
 	liveCancel         context.CancelFunc
+	liveDone           chan struct{}
 	liveStatus         LiveTailStatus
 	liveActors         map[string]struct{}
 	liveTargets        map[string]struct{}
@@ -82,6 +86,42 @@ type LogDirectoryListing struct {
 	Entries    []LogFileEntry `json:"entries"`
 }
 
+type CharacterLogOption struct {
+	Name         string `json:"name"`
+	LastLogPath  string `json:"lastLogPath"`
+	ModifiedAt   string `json:"modifiedAt"`
+	modifiedUnix int64
+}
+
+type SetupSettings struct {
+	GameDirectory    string                   `json:"gameDirectory"`
+	CharacterName    string                   `json:"characterName"`
+	SidebarCollapsed bool                     `json:"sidebarCollapsed"`
+	CharacterData    map[string]CharacterData `json:"characterData,omitempty"`
+}
+
+type CharacterData struct {
+	ClassProgress map[string]ClassProgress `json:"classProgress,omitempty"`
+	RaceUnlocks   map[string]bool          `json:"raceUnlocks,omitempty"`
+	DeityUnlocks  map[string]bool          `json:"deityUnlocks,omitempty"`
+	SpellState    map[string]SpellState    `json:"spellState,omitempty"`
+}
+
+type ClassProgress struct {
+	Primary bool `json:"primary"`
+	Level   int  `json:"level"`
+}
+
+type SpellState struct {
+	Owned      bool `json:"owned"`
+	BonusLevel int  `json:"bonusLevel"`
+}
+
+type CharacterSpellbook struct {
+	Path   string   `json:"path"`
+	Spells []string `json:"spells"`
+}
+
 type EntityClassification struct {
 	Name           string  `json:"name"`
 	Classification string  `json:"classification"`
@@ -120,10 +160,11 @@ type LootSummary struct {
 }
 
 type LootNPCSummary struct {
-	NPC        string      `json:"npc"`
-	TotalDrops int         `json:"totalDrops"`
-	ItemTypes  int         `json:"itemTypes"`
-	Items      []LootCount `json:"items"`
+	NPC            string      `json:"npc"`
+	Classification string      `json:"classification"`
+	TotalDrops     int         `json:"totalDrops"`
+	ItemTypes      int         `json:"itemTypes"`
+	Items          []LootCount `json:"items"`
 }
 
 type LootItemSummary struct {
@@ -134,8 +175,9 @@ type LootItemSummary struct {
 }
 
 type LootCount struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	Name           string `json:"name"`
+	Count          int    `json:"count"`
+	Classification string `json:"classification,omitempty"`
 }
 
 type ChatSummary struct {
@@ -346,6 +388,199 @@ func (a *App) SelectLiveLogFile() (string, error) {
 	return a.SetLiveLogFile(path)
 }
 
+func (a *App) SelectGameDirectory(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = defaultGameDirectory()
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "Select EverQuest Legends Game Directory",
+		DefaultDirectory: path,
+	})
+}
+
+func (a *App) LoadSetupSettings() (SetupSettings, error) {
+	settings := SetupSettings{GameDirectory: defaultGameDirectory()}
+	path, err := setupSettingsPath()
+	if err != nil {
+		return settings, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return settings, nil
+		}
+		return settings, err
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return SetupSettings{GameDirectory: defaultGameDirectory()}, err
+	}
+	if strings.TrimSpace(settings.GameDirectory) == "" {
+		settings.GameDirectory = defaultGameDirectory()
+	}
+	return settings, nil
+}
+
+func (a *App) SaveSetupSettings(settings SetupSettings) error {
+	settings.GameDirectory = strings.TrimSpace(settings.GameDirectory)
+	settings.CharacterName = strings.TrimSpace(settings.CharacterName)
+	if settings.GameDirectory == "" {
+		settings.GameDirectory = defaultGameDirectory()
+	}
+	path, err := setupSettingsPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0644)
+}
+
+func (a *App) GetLogCharacterOptions(path string) ([]CharacterLogOption, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = defaultLogDirectory()
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		path = filepath.Dir(path)
+	}
+
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+
+	optionsByName := map[string]CharacterLogOption{}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		name := characterNameFromLogFile(info.Name())
+		if name == "" {
+			continue
+		}
+		option := CharacterLogOption{
+			Name:         name,
+			LastLogPath:  filepath.Join(path, info.Name()),
+			ModifiedAt:   info.ModTime().Format("Jan 02 15:04"),
+			modifiedUnix: info.ModTime().UnixNano(),
+		}
+		current, ok := optionsByName[strings.ToLower(name)]
+		if !ok || option.modifiedUnix > current.modifiedUnix {
+			optionsByName[strings.ToLower(name)] = option
+		}
+	}
+
+	options := make([]CharacterLogOption, 0, len(optionsByName))
+	for _, option := range optionsByName {
+		options = append(options, option)
+	}
+	sort.Slice(options, func(i, j int) bool {
+		if options[i].modifiedUnix != options[j].modifiedUnix {
+			return options[i].modifiedUnix > options[j].modifiedUnix
+		}
+		return strings.ToLower(options[i].Name) < strings.ToLower(options[j].Name)
+	})
+
+	return options, nil
+}
+
+func (a *App) GetCharacterSpellbook(gameDirectory string, characterName string) (CharacterSpellbook, error) {
+	gameDirectory = strings.TrimSpace(gameDirectory)
+	characterName = strings.TrimSpace(characterName)
+	if gameDirectory == "" {
+		gameDirectory = defaultGameDirectory()
+	}
+	if characterName == "" {
+		return CharacterSpellbook{}, nil
+	}
+
+	entries, err := os.ReadDir(gameDirectory)
+	if err != nil {
+		return CharacterSpellbook{}, err
+	}
+
+	characterPrefix := strings.ToLower(characterName)
+	var selectedPath string
+	var selectedModTime int64
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		name := strings.ToLower(info.Name())
+		if !strings.EqualFold(filepath.Ext(info.Name()), ".txt") {
+			continue
+		}
+		if !strings.HasPrefix(name, characterPrefix) || !strings.Contains(name, "spellbook") {
+			continue
+		}
+		if selectedPath == "" || info.ModTime().UnixNano() > selectedModTime {
+			selectedPath = filepath.Join(gameDirectory, info.Name())
+			selectedModTime = info.ModTime().UnixNano()
+		}
+	}
+	if selectedPath == "" {
+		return CharacterSpellbook{}, nil
+	}
+
+	spells, err := readSpellbookSpells(selectedPath)
+	if err != nil {
+		return CharacterSpellbook{}, err
+	}
+	return CharacterSpellbook{Path: selectedPath, Spells: spells}, nil
+}
+
+func (a *App) ResetCharacterDataFiles(gameDirectory string, characterName string) ([]string, error) {
+	gameDirectory = strings.TrimSpace(gameDirectory)
+	characterName = strings.TrimSpace(characterName)
+	if gameDirectory == "" {
+		gameDirectory = defaultGameDirectory()
+	}
+	if characterName == "" {
+		return nil, nil
+	}
+
+	entries, err := os.ReadDir(gameDirectory)
+	if err != nil {
+		return nil, err
+	}
+
+	characterPrefix := strings.ToLower(characterName)
+	var resetPaths []string
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		name := strings.ToLower(info.Name())
+		if !strings.EqualFold(filepath.Ext(info.Name()), ".txt") {
+			continue
+		}
+		if !strings.HasPrefix(name, characterPrefix) || !strings.Contains(name, "spellbook") {
+			continue
+		}
+		path := filepath.Join(gameDirectory, info.Name())
+		if err := os.WriteFile(path, nil, 0644); err != nil {
+			return resetPaths, err
+		}
+		resetPaths = append(resetPaths, path)
+	}
+
+	return resetPaths, nil
+}
+
 func (a *App) BrowseLogDirectory(path string) (LogDirectoryListing, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -416,6 +651,10 @@ func (a *App) SetLiveLogFile(path string) (string, error) {
 	if info.IsDir() {
 		return "", fmt.Errorf("%s is a directory", path)
 	}
+
+	a.liveLifecycleMu.Lock()
+	defer a.liveLifecycleMu.Unlock()
+	a.stopLiveTail()
 
 	a.liveMu.Lock()
 	a.liveStatus = LiveTailStatus{
@@ -524,7 +763,14 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 		return LiveTailStatus{}, fmt.Errorf("%s is a directory", path)
 	}
 
-	a.StopLiveTail()
+	a.liveLifecycleMu.Lock()
+	defer a.liveLifecycleMu.Unlock()
+	a.stopLiveTail()
+	if a.store != nil {
+		if err := a.store.ResetSessionData(context.Background()); err != nil {
+			return LiveTailStatus{}, fmt.Errorf("reset previous session: %w", err)
+		}
+	}
 
 	liveStartID, err := a.maxRawLineID(path)
 	if err != nil {
@@ -535,7 +781,12 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 		return LiveTailStatus{}, err
 	}
 
-	ctx, cancel := context.WithCancel(a.ctx)
+	parentCtx := a.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	done := make(chan struct{})
 	status := LiveTailStatus{
 		Running:        true,
 		LogPath:        path,
@@ -544,6 +795,7 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 
 	a.liveMu.Lock()
 	a.liveCancel = cancel
+	a.liveDone = done
 	a.liveStatus = status
 	a.liveActors = map[string]struct{}{}
 	a.liveTargets = map[string]struct{}{}
@@ -553,27 +805,51 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 	a.liveMu.Unlock()
 	a.emitLiveTailStatus()
 
-	go a.tailLog(ctx, path, status.DeadLetterPath, info.Size())
+	go a.tailLog(ctx, done, path, status.DeadLetterPath, info.Size())
 
 	return status, nil
 }
 
 func (a *App) StopLiveTail() (LiveTailStatus, error) {
+	a.liveLifecycleMu.Lock()
+	defer a.liveLifecycleMu.Unlock()
+	return a.stopLiveTail(), nil
+}
+
+func (a *App) RestartLiveSession() (LiveTailStatus, error) {
+	a.liveMu.Lock()
+	running := a.liveStatus.Running
+	path := a.liveStatus.LogPath
+	a.liveMu.Unlock()
+	if !running || strings.TrimSpace(path) == "" {
+		return LiveTailStatus{}, errors.New("live tail is not running")
+	}
+	return a.StartLiveTail(path)
+}
+
+func (a *App) stopLiveTail() LiveTailStatus {
 	a.liveMu.Lock()
 	cancel := a.liveCancel
+	done := a.liveDone
 	a.liveCancel = nil
+	a.liveDone = nil
 	if cancel != nil {
 		cancel()
 	}
 	a.liveStatus.Running = false
-	status := a.liveStatus
 	a.liveMu.Unlock()
 
+	if done != nil {
+		<-done
+	}
+	a.liveMu.Lock()
+	status := cloneLiveTailStatus(a.liveStatus)
+	a.liveMu.Unlock()
 	if cancel != nil {
 		a.emitLiveTailStatus()
 	}
 
-	return status, nil
+	return status
 }
 
 func (a *App) GetLiveTailStatus() LiveTailStatus {
@@ -651,6 +927,27 @@ func (a *App) GetLootSummary(logPath string) (LootSummary, error) {
 		return LootSummary{}, err
 	}
 	return convertLootSummary(row), nil
+}
+
+func (a *App) GetHistoricalNamedLoot() ([]LootNPCSummary, error) {
+	if a.store == nil {
+		return nil, errors.New("database is not available")
+	}
+	rows, err := a.store.HistoricalNamedLoot(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]LootNPCSummary, 0, len(rows))
+	for _, npc := range rows {
+		result = append(result, LootNPCSummary{
+			NPC:            npc.NPC,
+			Classification: npc.Classification,
+			TotalDrops:     npc.TotalDrops,
+			ItemTypes:      npc.ItemTypes,
+			Items:          convertLootCounts(npc.Items),
+		})
+	}
+	return result, nil
 }
 
 func (a *App) GetSessionSummary(logPath string) (SessionSummary, error) {
@@ -962,6 +1259,21 @@ func (a *App) GetCombatEncounters(logPath string) ([]EncounterSummary, error) {
 	return encounters, nil
 }
 
+func (a *App) WriteParserHelpEncounter(gameDirectory string, encounter EncounterSummary) (string, error) {
+	targetPath, err := parserHelpPath(gameDirectory)
+	if err != nil {
+		return "", err
+	}
+	contents := renderParserHelpHTML(encounter)
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(targetPath, []byte(contents), 0644); err != nil {
+		return "", err
+	}
+	return targetPath, nil
+}
+
 func (a *App) ReadDeadLetterTail(path string) ([]string, error) {
 	if strings.TrimSpace(path) == "" {
 		a.liveMu.Lock()
@@ -1006,6 +1318,29 @@ func (a *App) AnalyzeLog(path string) (LogSummary, error) {
 		return LogSummary{}, err
 	}
 	defer file.Close()
+	if _, err := a.StopLiveTail(); err != nil {
+		return LogSummary{}, err
+	}
+	a.liveMu.Lock()
+	selectedLiveLog := a.liveStatus.LogPath
+	selectedDeadLetter := a.liveStatus.DeadLetterPath
+	a.liveStatus = LiveTailStatus{
+		LogPath:        selectedLiveLog,
+		DeadLetterPath: selectedDeadLetter,
+	}
+	a.liveActors = map[string]struct{}{}
+	a.liveTargets = map[string]struct{}{}
+	a.liveStartID = 0
+	a.liveLineBase = 0
+	a.liveSessionStarted = false
+	a.liveMu.Unlock()
+	a.emitLiveTailStatus()
+	if a.store != nil {
+		if err := a.store.ResetSessionData(context.Background()); err != nil {
+			a.emitArchiveLoadStatus(ArchiveLoadStatus{Path: path, Error: err.Error(), Done: true})
+			return LogSummary{}, fmt.Errorf("reset previous session: %w", err)
+		}
+	}
 
 	selfCheck := "pickzone=nil"
 	if event := eqparser.ParseCombatLine("[Fri May 29 21:50:59 2026] You must wait 5 minutes between switching zones using /pickzone. Remaining wait: 281 seconds."); event != nil {
@@ -1156,7 +1491,8 @@ func (a *App) AnalyzeLog(path string) (LogSummary, error) {
 	return summary, nil
 }
 
-func (a *App) tailLog(ctx context.Context, logPath string, deadPath string, offset int64) {
+func (a *App) tailLog(ctx context.Context, done chan<- struct{}, logPath string, deadPath string, offset int64) {
+	defer close(done)
 	var pending string
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -1211,33 +1547,52 @@ func (a *App) processLiveChunk(deadPath string, chunk string) string {
 	parts := strings.Split(chunk, "\n")
 	remainder := parts[len(parts)-1]
 
-	for _, line := range parts[:len(parts)-1] {
-		if line == "" {
-			continue
-		}
-		a.processLiveLine(deadPath, line)
-	}
+	a.processLiveLines(deadPath, parts[:len(parts)-1])
 
 	return remainder
 }
 
 func (a *App) processLiveLine(deadPath string, line string) {
-	event := eqparser.ParseCombatLine(line)
-	if event == nil {
-		event = eqparser.ParseCombatLine(eqparser.StripTimestamp(line))
+	a.processLiveLines(deadPath, []string{line})
+}
+
+func (a *App) processLiveLines(deadPath string, lines []string) {
+	type parsedLiveLine struct {
+		line  string
+		event *eqparser.CombatEvent
+	}
+	parsed := make([]parsedLiveLine, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		event := eqparser.ParseCombatLine(line)
+		if event == nil {
+			event = eqparser.ParseCombatLine(eqparser.StripTimestamp(line))
+		}
+		parsed = append(parsed, parsedLiveLine{line: line, event: event})
+	}
+	if len(parsed) == 0 {
+		return
 	}
 
+	pendingLines := make([]eventdb.ParsedLine, 0, len(parsed))
+	unknownLines := make([]string, 0)
 	a.liveMu.Lock()
-	a.liveStatus.TotalLines++
-	lineNumber := a.liveLineBase + a.liveStatus.TotalLines
 	logPath := a.liveStatus.LogPath
-	if event == nil {
-		a.liveStatus.UnknownLines++
-		a.liveStatus.RecentUnknowns = append(a.liveStatus.RecentUnknowns, line)
-		if len(a.liveStatus.RecentUnknowns) > 200 {
-			a.liveStatus.RecentUnknowns = a.liveStatus.RecentUnknowns[len(a.liveStatus.RecentUnknowns)-200:]
+	for _, item := range parsed {
+		a.liveStatus.TotalLines++
+		lineNumber := a.liveLineBase + a.liveStatus.TotalLines
+		pendingLines = append(pendingLines, eventdb.ParsedLine{LogFile: logPath, LineNumber: lineNumber, RawLine: item.line, Event: item.event})
+		if item.event == nil {
+			a.liveStatus.UnknownLines++
+			a.liveStatus.RecentUnknowns = append(a.liveStatus.RecentUnknowns, item.line)
+			unknownLines = append(unknownLines, item.line)
+			if len(a.liveStatus.RecentUnknowns) > 200 {
+				a.liveStatus.RecentUnknowns = a.liveStatus.RecentUnknowns[len(a.liveStatus.RecentUnknowns)-200:]
+			}
+			continue
 		}
-	} else {
 		a.liveStatus.ParsedLines++
 		if a.liveActors == nil {
 			a.liveActors = map[string]struct{}{}
@@ -1245,7 +1600,7 @@ func (a *App) processLiveLine(deadPath string, line string) {
 		if a.liveTargets == nil {
 			a.liveTargets = map[string]struct{}{}
 		}
-		addActorTarget(a.liveActors, a.liveTargets, event)
+		addActorTarget(a.liveActors, a.liveTargets, item.event)
 		a.liveStatus.ActorsFound = len(a.liveActors)
 		a.liveStatus.TargetsFound = len(a.liveTargets)
 		a.liveStatus.ActorNames = sortedNames(a.liveActors)
@@ -1254,16 +1609,16 @@ func (a *App) processLiveLine(deadPath string, line string) {
 	a.liveStatus.LastError = ""
 	a.liveMu.Unlock()
 
-	if err := a.saveParsedLine(logPath, lineNumber, line, event); err != nil {
-		a.setLiveTailError(err)
-		return
-	}
-
-	if event == nil {
-		if err := appendDeadLetter(deadPath, line); err != nil {
+	if a.store != nil {
+		if err := a.store.SaveLines(context.Background(), pendingLines); err != nil {
 			a.setLiveTailError(err)
 			return
 		}
+	}
+
+	if err := appendDeadLetters(deadPath, unknownLines); err != nil {
+		a.setLiveTailError(err)
+		return
 	}
 
 	a.liveMu.Lock()
@@ -1362,10 +1717,11 @@ func convertLootSummary(row eventdb.LootSummary) LootSummary {
 	byNPC := make([]LootNPCSummary, 0, len(row.ByNPC))
 	for _, npc := range row.ByNPC {
 		byNPC = append(byNPC, LootNPCSummary{
-			NPC:        npc.NPC,
-			TotalDrops: npc.TotalDrops,
-			ItemTypes:  npc.ItemTypes,
-			Items:      convertLootCounts(npc.Items),
+			NPC:            npc.NPC,
+			Classification: npc.Classification,
+			TotalDrops:     npc.TotalDrops,
+			ItemTypes:      npc.ItemTypes,
+			Items:          convertLootCounts(npc.Items),
 		})
 	}
 	byItem := make([]LootItemSummary, 0, len(row.ByItem))
@@ -1414,7 +1770,7 @@ func convertChatSummary(row eventdb.ChatSummary) ChatSummary {
 func convertLootCounts(rows []eventdb.LootCount) []LootCount {
 	counts := make([]LootCount, 0, len(rows))
 	for _, row := range rows {
-		counts = append(counts, LootCount{Name: row.Name, Count: row.Count})
+		counts = append(counts, LootCount{Name: row.Name, Count: row.Count, Classification: row.Classification})
 	}
 	return counts
 }
@@ -1425,6 +1781,135 @@ func convertMilestoneCounts(rows []eventdb.MilestoneCount) []MilestoneCount {
 		counts = append(counts, MilestoneCount{Name: row.Name, Count: row.Count})
 	}
 	return counts
+}
+
+func parserHelpPath(gameDirectory string) (string, error) {
+	gameDirectory = strings.TrimSpace(gameDirectory)
+	if gameDirectory == "" {
+		gameDirectory = defaultGameDirectory()
+	}
+	gameRoot, err := filepath.Abs(filepath.Clean(gameDirectory))
+	if err != nil {
+		return "", err
+	}
+	helpDir := filepath.Join(gameRoot, "Help")
+	targetPath := filepath.Join(helpDir, "help.html")
+	rel, err := filepath.Rel(helpDir, targetPath)
+	if err != nil {
+		return "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("refusing to write outside help directory: %s", targetPath)
+	}
+	return targetPath, nil
+}
+
+func renderParserHelpHTML(encounter EncounterSummary) string {
+	duration := encounter.DurationSeconds
+	if duration < 1 {
+		duration = 1
+	}
+	actors := append([]EncounterActorTotal(nil), encounter.OutgoingActors...)
+	sort.SliceStable(actors, func(i, j int) bool {
+		if actors[i].Damage != actors[j].Damage {
+			return actors[i].Damage > actors[j].Damage
+		}
+		return strings.ToLower(actors[i].Actor) < strings.ToLower(actors[j].Actor)
+	})
+	if len(actors) > 10 {
+		actors = actors[:10]
+	}
+
+	var maxDamage int
+	for _, actor := range actors {
+		if actor.Damage > maxDamage {
+			maxDamage = actor.Damage
+		}
+	}
+
+	var builder strings.Builder
+	builder.WriteString(`<body link="#B4B400" mlink="#ffffcc">` + "\n")
+	builder.WriteString(`<c "#66CCFF"><b>Parser</b></c>`)
+	builder.WriteString("\n&nbsp;&nbsp;\n")
+	builder.WriteString(`<a href="file:///help/parser_dps.html">DPS</a>`)
+	builder.WriteString("\n&nbsp;|&nbsp;\n")
+	builder.WriteString(`<a href="file:///help/parser_heals.html">Heals</a>`)
+	builder.WriteString("\n&nbsp;|&nbsp;\n")
+	builder.WriteString(`<a href="file:///help/parser_tanks.html">Tanks</a>`)
+	builder.WriteString("\n<br>\n")
+	builder.WriteString(`<c "#555555">----------------------------------------</c><br>` + "\n")
+	builder.WriteString(`<c "#FFD700">Encounter:</c> ` + escapeHelpHTML(firstNonEmpty(encounter.PrimaryTarget, "Unknown target")) + "<br>\n")
+	builder.WriteString(`<c "#AAAAAA">Duration:</c> ` + formatHelpDuration(duration) + "<br>\n<br>\n")
+	if len(actors) == 0 {
+		builder.WriteString(`<c "#AAAAAA">No outgoing damage recorded.</c><br>` + "\n")
+	} else {
+		for index, actor := range actors {
+			builder.WriteString(renderParserHelpActorLine(index+1, actor, maxDamage))
+		}
+	}
+	builder.WriteString("</body>\n")
+	return builder.String()
+}
+
+func renderParserHelpActorLine(rank int, actor EncounterActorTotal, maxDamage int) string {
+	rankColor := "#66CCFF"
+	if rank == 1 {
+		rankColor = "#FF6666"
+	} else if rank == 3 {
+		rankColor = "#88DD88"
+	}
+	barLength := 1
+	if maxDamage > 0 {
+		barLength = int(float64(actor.Damage)/float64(maxDamage)*20 + 0.5)
+		if barLength < 1 {
+			barLength = 1
+		}
+	}
+	if barLength > 20 {
+		barLength = 20
+	}
+	return fmt.Sprintf(
+		`<c "%s">%02d</c> %s&nbsp;&nbsp;&nbsp;&nbsp; %s &nbsp; %s<br>`+"\n",
+		rankColor,
+		rank,
+		escapeHelpHTML(actor.Actor),
+		formatCompactNumber(actor.Damage),
+		strings.Repeat("#", barLength),
+	)
+}
+
+func formatHelpDuration(seconds int) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	return fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+}
+
+func formatCompactNumber(value int) string {
+	abs := value
+	if abs < 0 {
+		abs = -abs
+	}
+	if abs >= 1000000 {
+		return fmt.Sprintf("%.1fm", float64(value)/1000000)
+	}
+	if abs >= 1000 {
+		return fmt.Sprintf("%.1fk", float64(value)/1000)
+	}
+	return fmt.Sprintf("%d", value)
+}
+
+func escapeHelpHTML(value string) string {
+	return html.EscapeString(strings.TrimSpace(value))
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func biggestEncounterCrit(encounter EncounterSummary) *BiggestCritSummary {
@@ -1896,11 +2381,75 @@ func deadLetterPath(logPath string) string {
 }
 
 func defaultLogDirectory() string {
+	return filepath.Join(defaultGameDirectory(), "Logs")
+}
+
+func defaultGameDirectory() string {
 	publicDir := os.Getenv("PUBLIC")
 	if publicDir == "" {
 		publicDir = filepath.Join(`C:\`, "Users", "Public")
 	}
-	return filepath.Join(publicDir, "Daybreak Game Company", "Installed Games", "EverQuest Legends", "Logs")
+	return filepath.Join(publicDir, "Daybreak Game Company", "Installed Games", "EverQuest Legends")
+}
+
+func setupSettingsPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "EQParser", "settings.json"), nil
+}
+
+func characterNameFromLogFile(name string) string {
+	if !strings.EqualFold(filepath.Ext(name), ".txt") {
+		return ""
+	}
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	if !strings.HasPrefix(strings.ToLower(base), "eqlog_") {
+		return ""
+	}
+	rest := base[len("eqlog_"):]
+	serverSep := strings.Index(rest, "_")
+	if serverSep <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:serverSep])
+}
+
+func readSpellbookSpells(path string) ([]string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	spells := []string{}
+	seen := map[string]struct{}{}
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		spells = append(spells, name)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return spells, nil
 }
 
 func readEntitySeedFiles() ([]eventdb.SeedClassification, error) {
@@ -1982,14 +2531,26 @@ func parentDirectory(path string) string {
 }
 
 func appendDeadLetter(path string, line string) error {
+	return appendDeadLetters(path, []string{line})
+}
+
+func appendDeadLetters(path string, lines []string) error {
+	if len(lines) == 0 {
+		return nil
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 
-	_, err = file.WriteString(line + "\n")
-	return err
+	writer := bufio.NewWriter(file)
+	for _, line := range lines {
+		if _, err := writer.WriteString(line + "\n"); err != nil {
+			return err
+		}
+	}
+	return writer.Flush()
 }
 
 func (a *App) maxRawLineID(logPath string) (int64, error) {

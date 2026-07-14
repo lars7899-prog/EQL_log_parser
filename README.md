@@ -1,19 +1,107 @@
-# README
+# EQL Log Parser
 
-## About
+EQL Log Parser is a Windows desktop parser for EverQuest Legends logs. It can follow a live character log or load an archived log, then present session, combat, loot, chat, navigation, and diagnostic views.
 
-This is the official Wails React-TS template.
+The application is built with [Wails](https://wails.io/), Go, React, TypeScript, and SQLite.
 
-You can configure the project by editing `wails.json`. More information about the project settings can be found
-here: https://wails.io/docs/reference/project-config
+## Features
 
-## Live Development
+- Live log tailing from the current end of an `eqlog_*.txt` file
+- Full archived-log analysis
+- Session summaries, experience rate, milestones, and one-click session restarts
+- Combat encounters with outgoing damage, incoming damage, healing, sources, and timelines
+- Session loot grouped by NPC or item
+- Persistent historical loot for manually or heuristically tagged named NPCs
+- Group, raid, OOC, shout, and channel chat summaries
+- Entity classification for players, pets, NPCs, and named NPCs
+- Parser coverage diagnostics and dead-letter inspection
+- EverQuest Legends zone navigation and character-planning tools
+- Windows installer with desktop and Start Menu shortcuts
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+## Privacy and data storage
 
-## Building
+Parsing happens locally. The application does not upload log contents.
 
-To build a redistributable, production mode package, use `wails build`.
+Raw lines and parsed events are retained only for the current session or loaded archive. Starting another session clears that transient data. Entity classifications and named-NPC loot history are stored persistently in the user's local application database.
+
+Do not commit or share personal EverQuest log files. Logs can contain character names and private chat messages.
+
+## Installing a release
+
+1. Download `EQL-Log-Parser-Family-Setup.exe` from the latest release.
+2. Run the installer. Because release builds are currently unsigned, Windows SmartScreen may require **More info** followed by **Run anyway**.
+3. Launch **EQL Log Parser** from the desktop or Start Menu shortcut.
+4. On the Setup page, confirm the EverQuest Legends directory and select a character.
+5. Click **Update Seeds** once after installation.
+6. Select the active character log and click **Start Tail**, or select an archive and click **Load Archive**.
+
+The default game directory is:
+
+```text
+C:\Users\Public\Daybreak Game Company\Installed Games\EverQuest Legends
+```
+
+## Development
+
+### Requirements
+
+- Windows 10 or 11
+- Go 1.25 or newer
+- Node.js and npm
+- Wails CLI v2
+- Microsoft WebView2 Runtime
+
+Install frontend dependencies:
+
+```powershell
+cd frontend
+npm install
+cd ..
+```
+
+Run in development mode:
+
+```powershell
+wails dev
+```
+
+Frontend changes hot-reload. Restart `wails dev` after Go backend changes if the running backend does not refresh.
+
+Run tests:
+
+```powershell
+go test ./...
+```
+
+Build the production application:
+
+```powershell
+wails build
+```
+
+Build the self-contained Windows installer:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\package_exe_installer.ps1
+```
+
+The installer is written to `build\bin\EQL-Log-Parser-Family-Setup.exe`.
+
+## Project layout
+
+- `app.go` — Wails application API, live-tail lifecycle, and UI-facing summaries
+- `internal/parser` — EverQuest log parsing rules and tests
+- `internal/db` — SQLite persistence, session queries, classifications, and named loot history
+- `frontend` — React and TypeScript user interface
+- `data/entities` — NPC and pet seed classifications
+- `build` — Wails assets and Windows packaging scripts
+
+## Contributing
+
+Bug reports and parser examples are welcome. When sharing an unrecognized log line, remove private chat content or other personal information first.
+
+Please include tests when adding or changing parser rules.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

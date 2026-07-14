@@ -197,6 +197,18 @@ var helpMenuRe = regexp.MustCompile(
 	`^If you need help, click on the EQ Menu button .+$`,
 )
 
+var helpFormatRe = regexp.MustCompile(
+	`^Format: /help <class> Where class is one of normal, emote, or guild$`,
+)
+
+var helpDisplayLineRe = regexp.MustCompile(
+	`^(Normal|Emote|Guild|Voice|Chat) will display .+\.$`,
+)
+
+var daybreakStatusRe = regexp.MustCompile(
+	`^Please check http://www\.daybreakgames\.com/status for server availability\.$`,
+)
+
 var npcQuestTextRe = regexp.MustCompile(
 	`^(.+?) carefully reads over the letter before looking up at you and responding\..+$`,
 )
@@ -441,6 +453,18 @@ var playerNotFoundRe = regexp.MustCompile(
 	`^Player (.+?) was not found\.$`,
 )
 
+var zonePathNoActiveRe = regexp.MustCompile(
+	`^The zone path window cannot be opened because there is no active path\.$`,
+)
+
+var zonePathRegeneratedRe = regexp.MustCompile(
+	`^You left the active zone path, so a new path has been generated starting from (.+?) and ending in (.+?)\.$`,
+)
+
+var zonePathUnableRe = regexp.MustCompile(
+	`^You left the active zone path and the zone guide is unable to generate a path from your current zone to (.+?)!$`,
+)
+
 func parseSystem(msg string, rawLine string) *CombatEvent {
 	if loadingRe.MatchString(msg) {
 		return &CombatEvent{EventFamily: "loading", EventType: "loading", SourceKind: "loading", RawLine: rawLine}
@@ -652,6 +676,18 @@ func parseSystem(msg string, rawLine string) *CombatEvent {
 
 	if helpMenuRe.MatchString(msg) {
 		return &CombatEvent{EventFamily: "system", EventType: "help_menu_hint", SourceKind: "system", RawLine: rawLine}
+	}
+
+	if helpFormatRe.MatchString(msg) {
+		return &CombatEvent{EventFamily: "system", EventType: "help_format", SourceKind: "system", RawLine: rawLine}
+	}
+
+	if matches := helpDisplayLineRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "system", EventType: "help_display_line", Special: matches[1], SourceKind: "system", RawLine: rawLine}
+	}
+
+	if daybreakStatusRe.MatchString(msg) {
+		return &CombatEvent{EventFamily: "system", EventType: "server_status_url", SourceKind: "system", RawLine: rawLine}
 	}
 
 	if matches := npcQuestTextRe.FindStringSubmatch(msg); matches != nil {
@@ -896,6 +932,18 @@ func parseSystem(msg string, rawLine string) *CombatEvent {
 
 	if matches := playerNotFoundRe.FindStringSubmatch(msg); matches != nil {
 		return &CombatEvent{EventFamily: "system", EventType: "player_not_found", Target: normalizeName(matches[1]), SourceKind: "system", RawLine: rawLine}
+	}
+
+	if zonePathNoActiveRe.MatchString(msg) {
+		return &CombatEvent{EventFamily: "system", EventType: "zone_path_no_active", SourceKind: "system", RawLine: rawLine}
+	}
+
+	if matches := zonePathRegeneratedRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "system", EventType: "zone_path_regenerated", Target: matches[2], Special: matches[1], SourceKind: "system", RawLine: rawLine}
+	}
+
+	if matches := zonePathUnableRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "system", EventType: "zone_path_unable", Target: matches[1], SourceKind: "system", RawLine: rawLine}
 	}
 
 	return nil

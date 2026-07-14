@@ -8,7 +8,165 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSelectingNewLiveLogStopsPreviousTail(t *testing.T) {
+	app := NewApp()
+	dir := t.TempDir()
+	first := filepath.Join(dir, "eqlog_First.txt")
+	second := filepath.Join(dir, "eqlog_Second.txt")
+	if err := os.WriteFile(first, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile first: %v", err)
+	}
+	if err := os.WriteFile(second, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile second: %v", err)
+	}
+
+	if _, err := app.StartLiveTail(first); err != nil {
+		t.Fatalf("StartLiveTail: %v", err)
+	}
+	if _, err := app.SetLiveLogFile(second); err != nil {
+		t.Fatalf("SetLiveLogFile: %v", err)
+	}
+
+	file, err := os.OpenFile(first, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile first: %v", err)
+	}
+	if _, err := file.WriteString("[Fri Jun 19 10:00:01 2026] You slash a death beetle for 42 points of damage.\n"); err != nil {
+		file.Close()
+		t.Fatalf("WriteString first: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("Close first: %v", err)
+	}
+	time.Sleep(350 * time.Millisecond)
+
+	status := app.GetLiveTailStatus()
+	if status.Running {
+		t.Fatal("tail remained running after selecting a new log")
+	}
+	if status.LogPath != second {
+		t.Fatalf("LogPath = %q, want %q", status.LogPath, second)
+	}
+	if status.TotalLines != 0 {
+		t.Fatalf("TotalLines = %d, old tail updated the new selection", status.TotalLines)
+	}
+}
+
+func TestLiveTailRestartsOnNewLog(t *testing.T) {
+	app := NewApp()
+	dir := t.TempDir()
+	first := filepath.Join(dir, "eqlog_First.txt")
+	second := filepath.Join(dir, "eqlog_Second.txt")
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatalf("WriteFile %s: %v", path, err)
+		}
+	}
+
+	if _, err := app.StartLiveTail(first); err != nil {
+		t.Fatalf("StartLiveTail first: %v", err)
+	}
+	if _, err := app.StopLiveTail(); err != nil {
+		t.Fatalf("StopLiveTail first: %v", err)
+	}
+	if _, err := app.SetLiveLogFile(second); err != nil {
+		t.Fatalf("SetLiveLogFile second: %v", err)
+	}
+	if _, err := app.StartLiveTail(second); err != nil {
+		t.Fatalf("StartLiveTail second: %v", err)
+	}
+	defer app.StopLiveTail()
+
+	file, err := os.OpenFile(second, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile second: %v", err)
+	}
+	if _, err := file.WriteString("[Fri Jun 19 10:00:01 2026] You slash a death beetle for 42 points of damage.\n"); err != nil {
+		file.Close()
+		t.Fatalf("WriteString second: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("Close second: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		status := app.GetLiveTailStatus()
+		if status.TotalLines == 1 {
+			if status.ParsedLines != 1 {
+				t.Fatalf("ParsedLines = %d, want 1", status.ParsedLines)
+			}
+			if status.LogPath != second {
+				t.Fatalf("LogPath = %q, want %q", status.LogPath, second)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("replacement tail did not process appended line: %#v", app.GetLiveTailStatus())
+}
+
+func TestRestartLiveSessionResetsCountersAndKeepsTailing(t *testing.T) {
+	app := NewApp()
+	path := filepath.Join(t.TempDir(), "eqlog_Test.txt")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := app.StartLiveTail(path); err != nil {
+		t.Fatalf("StartLiveTail: %v", err)
+	}
+	app.processLiveLine(deadLetterPath(path), "[Fri Jun 19 10:00:01 2026] You slash a death beetle for 42 points of damage.")
+
+	status, err := app.RestartLiveSession()
+	if err != nil {
+		t.Fatalf("RestartLiveSession: %v", err)
+	}
+	defer app.StopLiveTail()
+	if !status.Running {
+		t.Fatal("tail was not running after session restart")
+	}
+	if status.LogPath != path {
+		t.Fatalf("LogPath = %q, want %q", status.LogPath, path)
+	}
+	if status.TotalLines != 0 || status.ParsedLines != 0 {
+		t.Fatalf("session counters were not reset: %#v", status)
+	}
+}
+
+func TestAnalyzeLogClearsPreviousLiveSessionState(t *testing.T) {
+	app := NewApp()
+	store, err := eventdb.Open(filepath.Join(t.TempDir(), "archive.db"))
+	if err != nil {
+		t.Fatalf("Open store: %v", err)
+	}
+	defer store.Close()
+	app.store = store
+	app.liveStatus = LiveTailStatus{LogPath: "live.log", DeadLetterPath: "live.deadletter.txt", TotalLines: 53, ParsedLines: 53}
+	app.liveSessionStarted = true
+
+	archivePath := filepath.Join(t.TempDir(), "archive.txt")
+	line := "[Fri Jun 19 10:00:01 2026] You slash a death beetle for 42 points of damage.\n"
+	if err := os.WriteFile(archivePath, []byte(line), 0o600); err != nil {
+		t.Fatalf("WriteFile archive: %v", err)
+	}
+	if _, err := app.AnalyzeLog(archivePath); err != nil {
+		t.Fatalf("AnalyzeLog: %v", err)
+	}
+
+	status := app.GetLiveTailStatus()
+	if status.TotalLines != 0 || status.ParsedLines != 0 {
+		t.Fatalf("live counters survived archive load: %#v", status)
+	}
+	if app.liveSessionStarted {
+		t.Fatal("live session remained active after archive load")
+	}
+	if status.LogPath != "live.log" {
+		t.Fatalf("selected live log was not preserved: %q", status.LogPath)
+	}
+}
 
 func TestLiveTailProcessesCompleteLinesAndDeadLettersUnknowns(t *testing.T) {
 	app := NewApp()

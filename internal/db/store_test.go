@@ -9,6 +9,85 @@ import (
 	eqparser "EQParser/internal/parser"
 )
 
+func TestResetSessionDataPreservesActors(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "reset.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	line := "[Fri Jun 19 10:00:01 2026] You slash a death beetle for 42 points of damage."
+	event := eqparser.ParseCombatLine(line)
+	if err := store.SaveLine(context.Background(), "test.log", 1, line, event); err != nil {
+		t.Fatalf("SaveLine: %v", err)
+	}
+	if err := store.SetManualClassification(context.Background(), "a death beetle", "npc"); err != nil {
+		t.Fatalf("SetManualClassification: %v", err)
+	}
+	if err := store.ResetSessionData(context.Background()); err != nil {
+		t.Fatalf("ResetSessionData: %v", err)
+	}
+
+	var rawLines, parsedEvents int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM raw_log_lines`).Scan(&rawLines); err != nil {
+		t.Fatalf("count raw lines: %v", err)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM parsed_events`).Scan(&parsedEvents); err != nil {
+		t.Fatalf("count parsed events: %v", err)
+	}
+	if rawLines != 0 || parsedEvents != 0 {
+		t.Fatalf("transient rows remain: raw=%d parsed=%d", rawLines, parsedEvents)
+	}
+	entities, err := store.EntityClassifications(context.Background(), []string{"a death beetle"})
+	if err != nil {
+		t.Fatalf("EntityClassifications: %v", err)
+	}
+	if len(entities) != 1 || entities[0].Classification != "npc" {
+		t.Fatalf("classification was not preserved: %#v", entities)
+	}
+}
+
+func TestHistoricalNamedLootPersistsAcrossSessionReset(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "named-loot.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	line := "[Fri Jun 19 10:00:01 2026] You have looted Bone Chips from a death beetle's corpse."
+	event := eqparser.ParseCombatLine(line)
+	if event == nil {
+		t.Fatal("expected loot event")
+	}
+	if err := store.SaveLine(context.Background(), "test.log", 1, line, event); err != nil {
+		t.Fatalf("SaveLine: %v", err)
+	}
+	if err := store.SetManualClassification(context.Background(), "a death beetle", "named_npc"); err != nil {
+		t.Fatalf("SetManualClassification named: %v", err)
+	}
+	if err := store.ResetSessionData(context.Background()); err != nil {
+		t.Fatalf("ResetSessionData: %v", err)
+	}
+
+	history, err := store.HistoricalNamedLoot(context.Background())
+	if err != nil {
+		t.Fatalf("HistoricalNamedLoot: %v", err)
+	}
+	if len(history) != 1 || history[0].NPC != "a death beetle" || len(history[0].Items) != 1 || history[0].Items[0].Name != "Bone Chips" {
+		t.Fatalf("unexpected named loot history: %#v", history)
+	}
+	if err := store.SetManualClassification(context.Background(), "a death beetle", "npc"); err != nil {
+		t.Fatalf("SetManualClassification npc: %v", err)
+	}
+	history, err = store.HistoricalNamedLoot(context.Background())
+	if err != nil {
+		t.Fatalf("HistoricalNamedLoot after correction: %v", err)
+	}
+	if len(history) != 0 {
+		t.Fatalf("corrected NPC remained in named loot history: %#v", history)
+	}
+}
+
 func TestStoreSavesParsedEventAndActorTargetStats(t *testing.T) {
 	store, err := Open(filepath.Join(t.TempDir(), "eqparser.db"))
 	if err != nil {

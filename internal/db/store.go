@@ -73,10 +73,11 @@ type LootSummary struct {
 }
 
 type LootNPCSummary struct {
-	NPC        string      `json:"npc"`
-	TotalDrops int         `json:"totalDrops"`
-	ItemTypes  int         `json:"itemTypes"`
-	Items      []LootCount `json:"items"`
+	NPC            string      `json:"npc"`
+	Classification string      `json:"classification"`
+	TotalDrops     int         `json:"totalDrops"`
+	ItemTypes      int         `json:"itemTypes"`
+	Items          []LootCount `json:"items"`
 }
 
 type LootItemSummary struct {
@@ -87,8 +88,9 @@ type LootItemSummary struct {
 }
 
 type LootCount struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	Name           string `json:"name"`
+	Count          int    `json:"count"`
+	Classification string `json:"classification,omitempty"`
 }
 
 type SessionProgressionSummary struct {
@@ -207,7 +209,9 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	handle.SetMaxOpenConns(1)
+	// WAL mode permits readers to run concurrently with the single serialized
+	// writer. Live dashboard queries must not block tail ingestion.
+	handle.SetMaxOpenConns(4)
 
 	store := &Store{db: handle}
 	if err := store.init(); err != nil {
@@ -225,6 +229,39 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.db.Close()
+}
+
+// ResetSessionData removes transient log history while preserving actors and
+// their classifications. The application exposes only one active session, so
+// retaining older raw lines and parsed events wastes space and slows queries.
+func (s *Store) ResetSessionData(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, statement := range []string{
+		`DELETE FROM parsed_events`,
+		`DELETE FROM raw_log_lines`,
+		`DELETE FROM fights`,
+		`DELETE FROM sqlite_sequence WHERE name IN ('parsed_events', 'raw_log_lines', 'fights')`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	_, err = s.db.ExecContext(ctx, `VACUUM`)
+	return err
 }
 
 func (s *Store) SaveLine(ctx context.Context, logFile string, lineNumber int, rawLine string, event *eqparser.CombatEvent) error {
@@ -259,6 +296,7 @@ func (s *Store) SaveLines(ctx context.Context, lines []ParsedLine) error {
 	actorCounts := map[string]int{}
 	targetCounts := map[string]int{}
 	inferredChatPlayers := map[string]struct{}{}
+	inferredNamedNPCs := map[string]struct{}{}
 	for _, line := range lines {
 		rawID, err := saveRawLine(ctx, tx, line.LogFile, line.LineNumber, line.RawLine)
 		if err != nil {
@@ -281,10 +319,20 @@ func (s *Store) SaveLines(ctx context.Context, lines []ParsedLine) error {
 					targetCounts[name]++
 				}
 			}
+			if line.Event.EventFamily == "kill" && line.Event.EventType == "slain" {
+				if name := eqparser.CanonicalEntityName(line.Event.Target); isNamedKillTarget(name) {
+					inferredNamedNPCs[name] = struct{}{}
+				}
+			}
 		}
 	}
 	for name := range inferredChatPlayers {
 		if err = saveInferredClassification(ctx, tx, name, "player", 0.99, "chat_channel"); err != nil {
+			return err
+		}
+	}
+	for name := range inferredNamedNPCs {
+		if err = saveInferredClassification(ctx, tx, name, "named_npc", 0.60, "named_heuristic"); err != nil {
 			return err
 		}
 	}
@@ -298,9 +346,37 @@ func (s *Store) SaveLines(ctx context.Context, lines []ParsedLine) error {
 			return err
 		}
 	}
+	for _, line := range lines {
+		npc, item := namedLootFromEvent(line.Event)
+		if npc == "" || item == "" {
+			continue
+		}
+		var classification string
+		if err = tx.QueryRowContext(ctx, `SELECT classification FROM actors WHERE name = ?`, npc).Scan(&classification); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if classification == "named_npc" {
+			if err = saveNamedLoot(ctx, tx, npc, item, extractTimestamp(line.RawLine), rawLineHash(line.LogFile, line.LineNumber, line.RawLine)); err != nil {
+				return err
+			}
+		}
+	}
 
-	err = tx.Commit()
-	return err
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	for name := range inferredNamedNPCs {
+		var classification string
+		if err := s.db.QueryRowContext(ctx, `SELECT classification FROM actors WHERE name = ?`, name).Scan(&classification); err != nil {
+			return err
+		}
+		if classification == "named_npc" {
+			if err := backfillNamedLoot(ctx, s.db, name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) ActorTargetStats(ctx context.Context) (ActorTargetStats, error) {
@@ -325,9 +401,6 @@ func (s *Store) EntityClassifications(ctx context.Context, names []string) ([]En
 	if s == nil || s.db == nil || len(names) == 0 {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	entities := make([]EntityClassification, 0, len(names))
 	for _, name := range names {
 		name = eqparser.ClassifiableEntityName(name)
@@ -383,7 +456,49 @@ func (s *Store) SetManualClassification(ctx context.Context, name string, classi
 		name,
 		classification,
 	)
+	if err != nil {
+		return err
+	}
+	if classification == "named_npc" {
+		return backfillNamedLoot(ctx, s.db, name)
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM named_loot_history WHERE npc = ?`, name)
 	return err
+}
+
+func (s *Store) HistoricalNamedLoot(ctx context.Context) ([]LootNPCSummary, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT npc, item, COUNT(*)
+		FROM named_loot_history
+		GROUP BY npc, item
+		ORDER BY npc, COUNT(*) DESC, item`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byNPC := map[string]map[string]int{}
+	for rows.Next() {
+		var npc, item string
+		var count int
+		if err := rows.Scan(&npc, &item, &count); err != nil {
+			return nil, err
+		}
+		if byNPC[npc] == nil {
+			byNPC[npc] = map[string]int{}
+		}
+		byNPC[npc][item] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	summaries := buildLootNPCSummaries(byNPC)
+	for index := range summaries {
+		summaries[index].Classification = "named_npc"
+	}
+	return summaries, nil
 }
 
 func (s *Store) ImportSeedClassifications(ctx context.Context, seeds []SeedClassification) (SeedImportResult, error) {
@@ -500,9 +615,7 @@ func (s *Store) LootSummarySinceRawID(ctx context.Context, logFile string, after
 	if s == nil || s.db == nil {
 		return summary, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	where, args := rawLineWhere(logFile, afterRawLineID)
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT pe.event_family, pe.event_type, pe.target, pe.special, pe.ability_name
@@ -512,13 +625,8 @@ func (s *Store) LootSummarySinceRawID(ctx context.Context, logFile string, after
 				pe.event_family = 'loot'
 				OR (pe.event_family = 'merchant' AND pe.event_type = 'sale')
 			)
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)
-		ORDER BY rll.log_file, rll.line_number, pe.id`,
-		logFile,
-		logFile,
-		afterRawLineID,
-		afterRawLineID,
+			AND `+where+`
+		ORDER BY rll.log_file, rll.line_number, pe.id`, args...,
 	)
 	if err != nil {
 		return summary, err
@@ -582,6 +690,27 @@ func (s *Store) LootSummarySinceRawID(ctx context.Context, logFile string, after
 
 	summary.ByNPC = buildLootNPCSummaries(byNPC)
 	summary.ByItem = buildLootItemSummaries(byItem)
+	npcNames := make([]string, 0, len(summary.ByNPC))
+	for _, npc := range summary.ByNPC {
+		npcNames = append(npcNames, npc.NPC)
+	}
+	classifications, err := s.EntityClassifications(ctx, npcNames)
+	if err != nil {
+		return summary, err
+	}
+	classByName := make(map[string]string, len(classifications))
+	for _, entity := range classifications {
+		classByName[entity.Name] = entity.Classification
+	}
+	for index := range summary.ByNPC {
+		summary.ByNPC[index].Classification = classByName[summary.ByNPC[index].NPC]
+	}
+	for itemIndex := range summary.ByItem {
+		for npcIndex := range summary.ByItem[itemIndex].NPCs {
+			npc := &summary.ByItem[itemIndex].NPCs[npcIndex]
+			npc.Classification = classByName[npc.Name]
+		}
+	}
 	summary.TotalDrops = lootTotalDrops(summary.ByNPC)
 	summary.UniqueItems = len(summary.ByItem)
 	summary.Currency = formatCurrency(summary.CurrencyCopper)
@@ -597,19 +726,15 @@ func (s *Store) SessionProgressionSummarySinceRawID(ctx context.Context, logFile
 	if s == nil || s.db == nil {
 		return summary, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	var start sql.NullString
 	var end sql.NullString
+	where, args := rawLineWhere(logFile, afterRawLineID)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT MIN(pe.event_time), MAX(pe.event_time)
 		FROM parsed_events pe
 		INNER JOIN raw_log_lines rll ON rll.id = pe.raw_line_id
 		WHERE pe.event_time IS NOT NULL
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)`,
-		logFile, logFile, afterRawLineID, afterRawLineID,
+			AND `+where, args...,
 	).Scan(&start, &end)
 	if err != nil {
 		return summary, err
@@ -629,9 +754,7 @@ func (s *Store) SessionProgressionSummarySinceRawID(ctx context.Context, logFile
 				pe.event_family = 'experience'
 				OR (pe.event_family = 'ability' AND pe.event_type = 'ability_point')
 			)
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)`,
-		logFile, logFile, afterRawLineID, afterRawLineID,
+			AND `+where, args...,
 	)
 	if err != nil {
 		return summary, err
@@ -667,9 +790,6 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 	if s == nil || s.db == nil {
 		return summary, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	zones := map[string]int{}
 	zoneLastLineIDs := map[string]int64{}
 	if afterRawLineID > 0 {
@@ -696,6 +816,7 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 		}
 	}
 
+	where, args := rawLineWhere(logFile, afterRawLineID)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT rll.id, pe.event_family, pe.event_type, pe.target, pe.special
 		FROM parsed_events pe
@@ -704,10 +825,8 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 				pe.event_family IN ('kill', 'zone', 'status', 'environment')
 				OR (pe.event_family = 'progression' AND pe.event_type = 'level_gain')
 			)
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)
-		ORDER BY rll.id ASC`,
-		logFile, logFile, afterRawLineID, afterRawLineID,
+			AND `+where+`
+		ORDER BY rll.id ASC`, args...,
 	)
 	if err != nil {
 		return summary, err
@@ -715,6 +834,7 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 	defer rows.Close()
 
 	kills := map[string]int{}
+	killLastLineIDs := map[string]int64{}
 	namedKills := map[string]int{}
 	namedKillLastLineIDs := map[string]int64{}
 	for rows.Next() {
@@ -751,6 +871,7 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 					name = targetValue
 				}
 				kills[name]++
+				killLastLineIDs[name] = rawLineID
 				if isNamedKillTarget(name) {
 					namedKills[name]++
 					namedKillLastLineIDs[name] = rawLineID
@@ -760,6 +881,22 @@ func (s *Store) SessionMilestonesSummarySinceRawID(ctx context.Context, logFile 
 	}
 	if err := rows.Err(); err != nil {
 		return summary, err
+	}
+	if len(kills) > 0 {
+		names := make([]string, 0, len(kills))
+		for name := range kills {
+			names = append(names, name)
+		}
+		entities, err := s.EntityClassifications(ctx, names)
+		if err != nil {
+			return summary, err
+		}
+		for _, entity := range entities {
+			if entity.Classification == "named_npc" && namedKills[entity.Name] == 0 {
+				namedKills[entity.Name] = kills[entity.Name]
+				namedKillLastLineIDs[entity.Name] = killLastLineIDs[entity.Name]
+			}
+		}
 	}
 
 	summary.ZonesVisited = sortedMilestoneCountsByLastSeen(zones, zoneLastLineIDs)
@@ -777,9 +914,7 @@ func (s *Store) ChatSummarySinceRawID(ctx context.Context, logFile string, after
 	if s == nil || s.db == nil {
 		return summary, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	where, args := rawLineWhere(logFile, afterRawLineID)
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT pe.event_time, pe.event_type, pe.actor, pe.target, pe.special, rll.raw_line
@@ -787,13 +922,8 @@ func (s *Store) ChatSummarySinceRawID(ctx context.Context, logFile string, after
 		INNER JOIN raw_log_lines rll ON rll.id = pe.raw_line_id
 		WHERE pe.event_family = 'chat'
 			AND pe.event_type IN ('group', 'raid', 'ooc', 'shout', 'channel')
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)
-		ORDER BY rll.log_file DESC, rll.line_number DESC, pe.id DESC`,
-		logFile,
-		logFile,
-		afterRawLineID,
-		afterRawLineID,
+			AND `+where+`
+		ORDER BY rll.log_file DESC, rll.line_number DESC, pe.id DESC`, args...,
 	)
 	if err != nil {
 		return summary, err
@@ -860,9 +990,7 @@ func (s *Store) CombatEncountersSinceRawID(ctx context.Context, logFile string, 
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	where, args := rawLineWhere(logFile, afterRawLineID)
 	query := `
 		SELECT pe.event_time, pe.event_family, pe.event_type, pe.actor, pe.target, pe.skill, pe.ability_name, pe.damage_type, pe.special, pe.amount
 		FROM parsed_events pe
@@ -875,10 +1003,9 @@ func (s *Store) CombatEncountersSinceRawID(ctx context.Context, logFile string, 
 				OR (pe.event_family = 'healing' AND pe.amount > 0)
 				OR (pe.event_family = 'casting' AND pe.ability_name IS NOT NULL AND pe.event_type IN ('begin', 'npc_begin', 'song_begin', 'protected', 'interrupted'))
 			)
-			AND (? = '' OR rll.log_file = ?)
-			AND (? <= 0 OR rll.id > ?)
+			AND ` + where + `
 		ORDER BY rll.log_file, rll.line_number, pe.id`
-	rows, err := s.db.QueryContext(ctx, query, logFile, logFile, afterRawLineID, afterRawLineID)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,6 +1135,89 @@ func saveRawLine(ctx context.Context, tx *sql.Tx, logFile string, lineNumber int
 	var id int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM raw_log_lines WHERE raw_hash = ?`, hash).Scan(&id)
 	return id, err
+}
+
+func rawLineWhere(logFile string, afterRawLineID int64) (string, []any) {
+	if logFile != "" && afterRawLineID > 0 {
+		return "rll.log_file = ? AND rll.id > ?", []any{logFile, afterRawLineID}
+	}
+	if logFile != "" {
+		return "rll.log_file = ?", []any{logFile}
+	}
+	if afterRawLineID > 0 {
+		return "rll.id > ?", []any{afterRawLineID}
+	}
+	return "1 = 1", nil
+}
+
+func namedLootFromEvent(event *eqparser.CombatEvent) (string, string) {
+	if event == nil || event.EventFamily != "loot" {
+		return "", ""
+	}
+	switch event.EventType {
+	case "corpse_loot", "corpse_loot_stored", "corpse_loot_created":
+		return eqparser.CanonicalEntityName(event.Target), strings.TrimSpace(event.Special)
+	case "loot":
+		item, npc, _ := parseBroadLootTarget(event.Target)
+		return eqparser.CanonicalEntityName(npc), strings.TrimSpace(item)
+	default:
+		return "", ""
+	}
+}
+
+type namedLootExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func saveNamedLoot(ctx context.Context, execer namedLootExecer, npc string, item string, eventTime sql.NullString, sourceHash string) error {
+	_, err := execer.ExecContext(ctx, `
+		INSERT OR IGNORE INTO named_loot_history (npc, item, event_time, source_hash)
+		VALUES (?, ?, ?, ?)`, npc, item, nullString(eventTime), sourceHash)
+	return err
+}
+
+func backfillNamedLoot(ctx context.Context, db *sql.DB, namedNPC string) error {
+	rows, err := db.QueryContext(ctx, `
+		SELECT rll.raw_hash, pe.event_time, pe.event_type, pe.target, pe.special
+		FROM parsed_events pe
+		INNER JOIN raw_log_lines rll ON rll.id = pe.raw_line_id
+		WHERE pe.event_family = 'loot'`)
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		hash      string
+		eventTime sql.NullString
+		eventType string
+		target    string
+		special   string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var row candidate
+		var eventType, target, special sql.NullString
+		if err := rows.Scan(&row.hash, &row.eventTime, &eventType, &target, &special); err != nil {
+			rows.Close()
+			return err
+		}
+		row.eventType = nullString(eventType)
+		row.target = nullString(target)
+		row.special = nullString(special)
+		candidates = append(candidates, row)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, row := range candidates {
+		event := &eqparser.CombatEvent{EventFamily: "loot", EventType: row.eventType, Target: row.target, Special: row.special}
+		npc, item := namedLootFromEvent(event)
+		if npc == namedNPC && item != "" {
+			if err := saveNamedLoot(ctx, db, npc, item, row.eventTime, row.hash); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func saveEvent(ctx context.Context, tx *sql.Tx, rawID int64, event *eqparser.CombatEvent) error {
@@ -2034,7 +2244,7 @@ func optionalSubmatch(matches []string, index int) string {
 
 func validClassification(classification string) bool {
 	switch classification {
-	case "unknown", "player", "player_pet", "npc", "npc_pet":
+	case "unknown", "player", "player_pet", "npc", "npc_pet", "named_npc":
 		return true
 	default:
 		return false

@@ -1685,6 +1685,14 @@ var handsDullGoldRe = regexp.MustCompile(
 	`^(.+?)'s hands have a dull gold glow\.$`,
 )
 
+var echoingHowlChargeRe = regexp.MustCompile(
+	`^(.+?) growls viciously and charges into battle with an echoing howl$`,
+)
+
+var resumesPatrolKeyringRe = regexp.MustCompile(
+	`^(.+?)\s+resumes his patrol, his keyring jangling noisily at his side\.$`,
+)
+
 func parseEffects(msg string, rawLine string) *CombatEvent {
 	if matches := divineRetributionRe.FindStringSubmatch(msg); matches != nil {
 		return &CombatEvent{EventFamily: "proc", EventType: "divine_retribution", Target: normalizeName(matches[1]), SourceKind: "proc", RawLine: rawLine}
@@ -3466,6 +3474,14 @@ func parseEffects(msg string, rawLine string) *CombatEvent {
 
 	if matches := handsDullGoldRe.FindStringSubmatch(msg); matches != nil {
 		return &CombatEvent{EventFamily: "effect", EventType: "hands_gold_glow", Target: normalizeName(matches[1]), SourceKind: "effect", RawLine: rawLine}
+	}
+
+	if matches := echoingHowlChargeRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "flavor", EventType: "echoing_howl_charge", Target: normalizeName(matches[1]), SourceKind: "flavor", RawLine: rawLine}
+	}
+
+	if matches := resumesPatrolKeyringRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "flavor", EventType: "patrol_resumes", Target: normalizeName(matches[1]), SourceKind: "flavor", RawLine: rawLine}
 	}
 
 	if matches := buffAppliedRe.FindStringSubmatch(msg); matches != nil {

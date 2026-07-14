@@ -38,11 +38,19 @@ var bandageCompleteRe = regexp.MustCompile(
 )
 
 var bandageSelfCapRe = regexp.MustCompile(
-	`^You cannot be bandaged past 70 percent of your max hit points\.\s*$`,
+	`^You cannot be bandaged past (\d+) percent of your max hit points\.\s*$`,
 )
 
 var bandageTargetCapRe = regexp.MustCompile(
-	`^You cannot bandage your target past 70 percent of their hit points\.\s*$`,
+	`^You cannot bandage your target past (\d+) percent of their hit points\.\s*$`,
+)
+
+var seededHealingEnergyRe = regexp.MustCompile(
+	`^(.+?) is seeded with healing energy\.$`,
+)
+
+var healedFromWithinRe = regexp.MustCompile(
+	`^(.+?) is healed from within\.$`,
 )
 
 func parseHealing(msg string, rawLine string) *CombatEvent {
@@ -58,12 +66,20 @@ func parseHealing(msg string, rawLine string) *CombatEvent {
 		return &CombatEvent{EventFamily: "healing", EventType: "bandage_complete", Actor: "You", AbilityName: "Bandage", SourceKind: "healing", RawLine: rawLine}
 	}
 
-	if bandageSelfCapRe.MatchString(msg) {
-		return &CombatEvent{EventFamily: "healing", EventType: "bandage_self_cap", Actor: "You", Target: "You", AbilityName: "Bandage", SourceKind: "healing", RawLine: rawLine}
+	if matches := bandageSelfCapRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "healing", EventType: "bandage_self_cap", Actor: "You", Target: "You", AbilityName: "Bandage", Special: matches[1], SourceKind: "healing", RawLine: rawLine}
 	}
 
-	if bandageTargetCapRe.MatchString(msg) {
-		return &CombatEvent{EventFamily: "healing", EventType: "bandage_target_cap", Actor: "You", AbilityName: "Bandage", SourceKind: "healing", RawLine: rawLine}
+	if matches := bandageTargetCapRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "healing", EventType: "bandage_target_cap", Actor: "You", AbilityName: "Bandage", Special: matches[1], SourceKind: "healing", RawLine: rawLine}
+	}
+
+	if matches := seededHealingEnergyRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "healing", EventType: "seeded_healing_energy", Target: normalizeName(matches[1]), SourceKind: "healing", RawLine: rawLine}
+	}
+
+	if matches := healedFromWithinRe.FindStringSubmatch(msg); matches != nil {
+		return &CombatEvent{EventFamily: "healing", EventType: "healed_from_within", Target: normalizeName(matches[1]), SourceKind: "healing", RawLine: rawLine}
 	}
 
 	if matches := healHotRe.FindStringSubmatch(msg); matches != nil {
