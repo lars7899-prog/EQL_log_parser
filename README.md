@@ -28,12 +28,14 @@ Do not commit or share personal EverQuest log files. Logs can contain character 
 
 ## Installing a release
 
-1. Download `EQL-Log-Parser-Family-Setup.exe` from the latest release.
-2. Run the installer. Because release builds are currently unsigned, Windows SmartScreen may require **More info** followed by **Run anyway**.
-3. Launch **EQL Log Parser** from the desktop or Start Menu shortcut.
-4. On the Setup page, confirm the EverQuest Legends directory and select a character.
-5. Click **Update Seeds** once after installation.
-6. Select the active character log and click **Start Tail**, or select an archive and click **Load Archive**.
+1. Open the [latest release](https://github.com/lars7899-prog/EQL_log_parser/releases/latest).
+2. Under **Assets**, download `EQL-Log-Parser-Family-Setup.exe`.
+3. Double-click the installer. Because release builds are currently unsigned, Windows SmartScreen may require **More info** followed by **Run anyway**.
+4. The installer places the app in your Windows user profile and automatically creates Desktop and Start Menu shortcuts.
+5. Launch **EQL Log Parser**, open **Setup**, select the EverQuest Legends directory and your character, then click **Update Seeds** once.
+6. Select the active character log and click **Start Tail**, or select an older log and click **Load Archive**.
+
+For step-by-step help with Setup, live logs, archives, session restarts, entity classifications, and Diagnostics, see the [User Guide](docs/USER_GUIDE.md).
 
 The default game directory is:
 
