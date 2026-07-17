@@ -26,8 +26,16 @@ export function GetCombatEncounters(arg1) {
   return window['go']['main']['App']['GetCombatEncounters'](arg1);
 }
 
+export function GetDPSOverlaySnapshot(arg1) {
+  return window['go']['main']['App']['GetDPSOverlaySnapshot'](arg1);
+}
+
 export function GetHistoricalNamedLoot() {
   return window['go']['main']['App']['GetHistoricalNamedLoot']();
+}
+
+export function GetLaunchMode() {
+  return window['go']['main']['App']['GetLaunchMode']();
 }
 
 export function GetLiveTailStatus() {
@@ -58,8 +66,16 @@ export function LoadSetupSettings() {
   return window['go']['main']['App']['LoadSetupSettings']();
 }
 
+export function OpenDPSOverlay(arg1) {
+  return window['go']['main']['App']['OpenDPSOverlay'](arg1);
+}
+
 export function ReadDeadLetterTail(arg1) {
   return window['go']['main']['App']['ReadDeadLetterTail'](arg1);
+}
+
+export function RequestDPSOverlaySessionReset() {
+  return window['go']['main']['App']['RequestDPSOverlaySessionReset']();
 }
 
 export function ResetCharacterDataFiles(arg1, arg2) {

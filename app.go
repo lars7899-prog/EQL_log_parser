@@ -9,8 +9,10 @@ import (
 	"html"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,7 +37,12 @@ type App struct {
 	liveLineBase       int
 	liveSessionStarted bool
 
-	store *eventdb.Store
+	store      *eventdb.Store
+	launchMode LaunchMode
+
+	overlayMu          sync.Mutex
+	overlayCmd         *exec.Cmd
+	overlayControlFile string
 }
 
 // LogSummary is the current UI-facing coverage report. It intentionally keeps
@@ -98,6 +105,14 @@ type SetupSettings struct {
 	CharacterName    string                   `json:"characterName"`
 	SidebarCollapsed bool                     `json:"sidebarCollapsed"`
 	CharacterData    map[string]CharacterData `json:"characterData,omitempty"`
+}
+
+type LaunchMode struct {
+	Overlay        bool   `json:"overlay"`
+	LogPath        string `json:"logPath"`
+	AfterRawLineID int64  `json:"afterRawLineId"`
+	ControlFile    string `json:"controlFile"`
+	LiveSession    bool   `json:"liveSession"`
 }
 
 type CharacterData struct {
@@ -289,6 +304,25 @@ type SessionSummary struct {
 	Milestones        SessionMilestones         `json:"milestones"`
 }
 
+type DPSOverlaySnapshot struct {
+	FriendlyDPS       float64           `json:"friendlyDps"`
+	ExperiencePerHour float64           `json:"experiencePerHour"`
+	Actors            []DPSOverlayActor `json:"actors"`
+}
+
+type DPSOverlayActor struct {
+	Actor   string             `json:"actor"`
+	Damage  int                `json:"damage"`
+	DPS     float64            `json:"dps"`
+	Sources []DPSOverlaySource `json:"sources"`
+}
+
+type DPSOverlaySource struct {
+	Name   string  `json:"name"`
+	Damage int     `json:"damage"`
+	DPS    float64 `json:"dps"`
+}
+
 type MilestoneCount struct {
 	Name  string `json:"name"`
 	Count int    `json:"count"`
@@ -345,7 +379,17 @@ type LiveTailStatus struct {
 }
 
 func NewApp() *App {
-	return &App{}
+	return NewAppWithLaunchMode(LaunchMode{})
+}
+
+func NewAppWithLaunchMode(mode LaunchMode) *App {
+	app := &App{launchMode: mode}
+	if mode.Overlay {
+		app.liveStatus.LogPath = mode.LogPath
+		app.liveStartID = mode.AfterRawLineID
+		app.liveSessionStarted = true
+	}
+	return app
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -356,13 +400,137 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.store = store
+	if !a.launchMode.Overlay {
+		go a.watchDPSOverlayCommands(ctx)
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.closeDPSOverlay()
 	_, _ = a.StopLiveTail()
 	if a.store != nil {
 		_ = a.store.Close()
 	}
+}
+
+func (a *App) GetLaunchMode() LaunchMode {
+	return a.launchMode
+}
+
+func (a *App) OpenDPSOverlay(logPath string) error {
+	if a.launchMode.Overlay {
+		return errors.New("the DPS overlay cannot open another overlay")
+	}
+	logPath = strings.TrimSpace(logPath)
+	if logPath == "" {
+		return errors.New("select an archive log or start live tail first")
+	}
+
+	a.liveMu.Lock()
+	afterRawLineID := int64(0)
+	liveSession := a.liveStatus.Running && logPath == a.liveStatus.LogPath
+	if a.liveSessionStarted && logPath == a.liveStatus.LogPath {
+		afterRawLineID = a.liveStartID
+	}
+	a.liveMu.Unlock()
+
+	return a.launchDPSOverlay(logPath, afterRawLineID, liveSession)
+}
+
+func (a *App) launchDPSOverlay(logPath string, afterRawLineID int64, liveSession bool) error {
+	a.closeDPSOverlay()
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("find application executable: %w", err)
+	}
+	control, err := os.CreateTemp("", "eqparser-dps-overlay-*.reset")
+	if err != nil {
+		return fmt.Errorf("create DPS overlay control channel: %w", err)
+	}
+	controlFile := control.Name()
+	_ = control.Close()
+	_ = os.Remove(controlFile)
+	arguments := []string{
+		"--dps-overlay",
+		"--log-path", logPath,
+		"--after-raw-line-id", strconv.FormatInt(afterRawLineID, 10),
+		"--overlay-control-file", controlFile,
+	}
+	if liveSession {
+		arguments = append(arguments, "--live-session")
+	}
+	command := exec.Command(executable, arguments...)
+	if err := command.Start(); err != nil {
+		_ = os.Remove(controlFile)
+		return fmt.Errorf("start DPS overlay: %w", err)
+	}
+
+	a.overlayMu.Lock()
+	a.overlayCmd = command
+	a.overlayControlFile = controlFile
+	a.overlayMu.Unlock()
+	go func() {
+		_ = command.Wait()
+		a.overlayMu.Lock()
+		if a.overlayCmd == command {
+			a.overlayCmd = nil
+			a.overlayControlFile = ""
+		}
+		a.overlayMu.Unlock()
+		_ = os.Remove(controlFile)
+	}()
+	return nil
+}
+
+func (a *App) RequestDPSOverlaySessionReset() error {
+	if !a.launchMode.Overlay || strings.TrimSpace(a.launchMode.ControlFile) == "" {
+		return errors.New("DPS overlay control channel is not available")
+	}
+	if !a.launchMode.LiveSession {
+		return errors.New("session reset is available only while live tail is running")
+	}
+	return os.WriteFile(a.launchMode.ControlFile, []byte(time.Now().Format(time.RFC3339Nano)), 0600)
+}
+
+func (a *App) watchDPSOverlayCommands(ctx context.Context) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.overlayMu.Lock()
+			controlFile := a.overlayControlFile
+			a.overlayMu.Unlock()
+			if controlFile == "" {
+				continue
+			}
+			if err := os.Remove(controlFile); err != nil {
+				continue
+			}
+			if _, err := a.RestartLiveSession(); err != nil {
+				runtime.LogErrorf(a.ctx, "DPS overlay session reset failed: %v", err)
+			}
+		}
+	}
+}
+
+func (a *App) closeDPSOverlay() bool {
+	a.overlayMu.Lock()
+	command := a.overlayCmd
+	controlFile := a.overlayControlFile
+	a.overlayCmd = nil
+	a.overlayControlFile = ""
+	a.overlayMu.Unlock()
+	if controlFile != "" {
+		_ = os.Remove(controlFile)
+	}
+	if command == nil || command.Process == nil {
+		return false
+	}
+	_ = command.Process.Kill()
+	return true
 }
 
 func (a *App) Greet(name string) string {
@@ -766,6 +934,7 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 	a.liveLifecycleMu.Lock()
 	defer a.liveLifecycleMu.Unlock()
 	a.stopLiveTail()
+	overlayWasOpen := a.closeDPSOverlay()
 	if a.store != nil {
 		if err := a.store.ResetSessionData(context.Background()); err != nil {
 			return LiveTailStatus{}, fmt.Errorf("reset previous session: %w", err)
@@ -806,6 +975,9 @@ func (a *App) StartLiveTail(path string) (LiveTailStatus, error) {
 	a.emitLiveTailStatus()
 
 	go a.tailLog(ctx, done, path, status.DeadLetterPath, info.Size())
+	if overlayWasOpen {
+		_ = a.launchDPSOverlay(path, liveStartID, true)
+	}
 
 	return status, nil
 }
@@ -1070,6 +1242,68 @@ func (a *App) GetSessionSummary(logPath string) (SessionSummary, error) {
 	return summary, nil
 }
 
+func (a *App) GetDPSOverlaySnapshot(logPath string) (DPSOverlaySnapshot, error) {
+	encounters, err := a.GetCombatEncounters(logPath)
+	if err != nil {
+		return DPSOverlaySnapshot{}, err
+	}
+
+	logPath = strings.TrimSpace(logPath)
+	a.liveMu.Lock()
+	liveLogPath := a.liveStatus.LogPath
+	liveStartID := a.liveStartID
+	liveSessionStarted := a.liveSessionStarted
+	a.liveMu.Unlock()
+	var progress eventdb.SessionProgressionSummary
+	if logPath != "" && logPath == liveLogPath && liveSessionStarted {
+		progress, err = a.store.SessionProgressionSummarySinceRawID(context.Background(), logPath, liveStartID)
+	} else if logPath != "" && logPath != liveLogPath {
+		progress, err = a.store.SessionProgressionSummary(context.Background(), logPath)
+	}
+	if err != nil {
+		return DPSOverlaySnapshot{}, err
+	}
+
+	var fightSeconds int
+	var friendlyDamage int
+	var outgoingActors []EncounterActorTotal
+	for _, encounter := range encounters {
+		duration := encounter.DurationSeconds
+		if duration < 1 {
+			duration = 1
+		}
+		fightSeconds += duration
+		friendlyDamage += encounter.OutgoingDamage
+		outgoingActors = append(outgoingActors, encounter.OutgoingActors...)
+	}
+	rateDuration := fightSeconds
+	if rateDuration < 1 {
+		rateDuration = 1
+	}
+	aggregated := aggregateActorTotals(outgoingActors, rateDuration, inferPlayerName(logPath))
+	snapshot := DPSOverlaySnapshot{
+		FriendlyDPS: float64(friendlyDamage) / float64(rateDuration),
+		Actors:      make([]DPSOverlayActor, 0, len(aggregated)),
+	}
+	durationSeconds := sessionDurationSeconds(progress.StartTime, progress.EndTime)
+	if durationSeconds > 0 {
+		snapshot.ExperiencePerHour = progress.ExperiencePercent / (float64(durationSeconds) / 3600)
+	}
+	for _, actor := range aggregated {
+		sources := make([]DPSOverlaySource, 0, len(actor.Sources))
+		for _, source := range actor.Sources {
+			sources = append(sources, DPSOverlaySource{Name: source.Name, Damage: source.Damage, DPS: source.DPS})
+		}
+		snapshot.Actors = append(snapshot.Actors, DPSOverlayActor{
+			Actor:   actor.Actor,
+			Damage:  actor.Damage,
+			DPS:     actor.DPS,
+			Sources: sources,
+		})
+	}
+	return snapshot, nil
+}
+
 func (a *App) GetChatSummary(logPath string) (ChatSummary, error) {
 	if a.store == nil {
 		return ChatSummary{}, errors.New("database is not available")
@@ -1318,6 +1552,7 @@ func (a *App) AnalyzeLog(path string) (LogSummary, error) {
 		return LogSummary{}, err
 	}
 	defer file.Close()
+	overlayWasOpen := a.closeDPSOverlay()
 	if _, err := a.StopLiveTail(); err != nil {
 		return LogSummary{}, err
 	}
@@ -1487,6 +1722,9 @@ func (a *App) AnalyzeLog(path string) (LogSummary, error) {
 	summary.ActorsFound = len(actors)
 	summary.TargetsFound = len(targets)
 	a.emitArchiveLoadStatus(ArchiveLoadStatus{Path: path, Lines: summary.LineCount, Persisted: persistedLines, Done: true})
+	if overlayWasOpen {
+		_ = a.launchDPSOverlay(path, 0, false)
+	}
 
 	return summary, nil
 }

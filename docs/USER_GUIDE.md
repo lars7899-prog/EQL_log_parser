@@ -49,6 +49,25 @@ Useful controls:
 
 Starting another live tail or loading another archive replaces the current transient session data. Persistent entity classifications and historical named loot remain available.
 
+## DPS overlay
+
+The DPS overlay is a small always-on-top window that can sit over EverQuest without covering much of the game.
+
+1. Start a live tail or load an archive.
+2. Open **Session Summary**.
+3. Click **Pop Out DPS**.
+4. Drag the overlay by its header and resize it from an edge or corner as needed.
+
+The overlay shows **Session DPS**, **EXP / HR**, and outgoing DPS for each actor. Click an actor row to expand its attack, spell, proc, and ability details, including damage and DPS contribution.
+
+Overlay header controls:
+
+- **↻ Reset Session** starts the live session measurements from now, just like **Restart Session** in the full app. It is disabled for archive overlays.
+- **_ Minimize** minimizes the overlay.
+- **× Close** closes only the overlay; the main parser continues running.
+
+The overlay refreshes automatically and stays above ordinary windowed or borderless applications. Exclusive full-screen games can prevent other Windows applications from appearing above them.
+
 ## Load an older log
 
 1. Open **Setup** and find **Archive Log**.
@@ -65,6 +84,8 @@ The **Loot** page has two views:
 
 - **This Session** shows loot from the current live session or loaded archive.
 - **Historical Named** shows persistent loot history for NPCs classified as named.
+
+Use **Search item or NPC** to filter with a partial, case-insensitive match. For example, `mote` finds every quality of mote, while `blue diamond` finds that item wherever it appears. Matching groups expand automatically and show only the matching detail rows. Click the main or detail column headings to change sorting by name, drops, related NPC/item count, or detail count.
 
 The parser can suggest named NPC classifications, but you can correct them manually:
 
