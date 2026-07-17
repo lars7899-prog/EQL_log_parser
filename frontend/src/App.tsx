@@ -8,13 +8,17 @@ import {
     GetLogCharacterOptions,
     GetChatSummary,
     GetCombatEncounters,
+    GetDPSOverlaySnapshot,
     GetHistoricalNamedLoot,
+    GetLaunchMode,
     GetLiveTailStatus,
     GetLootSummary,
     GetSessionSummary,
     ImportEntitySeeds,
     LoadSetupSettings,
+    OpenDPSOverlay,
     ReadDeadLetterTail,
+    RequestDPSOverlaySessionReset,
     ResetCharacterDataFiles,
     RestartLiveSession,
     SaveSetupSettings,
@@ -25,13 +29,17 @@ import {
     StopLiveTail,
     WriteParserHelpEncounter,
 } from '../wailsjs/go/main/App';
-import { EventsOn } from '../wailsjs/runtime/runtime';
+import { EventsOn, Quit, WindowMinimise, WindowSetAlwaysOnTop } from '../wailsjs/runtime/runtime';
 import { main } from '../wailsjs/go/models';
 import eqlLogo from './assets/images/eql-log-parser-logo.png';
 
 type Tab = 'summary' | 'combat' | 'loot' | 'chats' | 'navigation' | 'class-planning' | 'setup' | 'diagnostics';
 type SortKey = 'name' | 'classification' | 'confidence' | 'source';
 type SortState = { key: SortKey; direction: 'asc' | 'desc' };
+type LootSortKey = 'name' | 'drops' | 'related';
+type LootSortState = { key: LootSortKey; direction: 'asc' | 'desc' };
+type LootDetailSortKey = 'name' | 'count';
+type LootDetailSortState = { key: LootDetailSortKey; direction: 'asc' | 'desc' };
 type PlannerClass = 'Bard' | 'Beastlord' | 'Berserker' | 'Cleric' | 'Druid' | 'Enchanger' | 'Magician' | 'Monk' | 'Necromancer' | 'Paladin' | 'Ranger' | 'Rogue' | 'Shadow Knight' | 'Shaman' | 'Warrior' | 'Wizard';
 type PlannerRace = 'Barbarian' | 'Dark Elf' | 'Dwarf' | 'Erudite' | 'Gnome' | 'Half Elf' | 'Halfling' | 'High Elf' | 'Human' | 'Iksar' | 'Ogre' | 'Troll' | 'Wood Elf' | 'Froglock';
 type PlannerDeity = 'Cazic Thule';
@@ -426,6 +434,136 @@ function findZoneRoute(startId: string, destinationId: string, useTranslocator =
 }
 
 function App() {
+    const [launchMode, setLaunchMode] = useState<main.LaunchMode | null>(null);
+    const [launchError, setLaunchError] = useState('');
+
+    useEffect(() => {
+        GetLaunchMode()
+            .then(setLaunchMode)
+            .catch((err) => setLaunchError(`Application startup error: ${err}`));
+    }, []);
+
+    if (launchError) return <div className="app-launch-message error">{launchError}</div>;
+    if (!launchMode) return <div className="app-launch-message">Starting EQL Log Parser...</div>;
+    if (launchMode.overlay) return <DPSOverlay mode={launchMode} />;
+    return <MainApp />;
+}
+
+function DPSOverlay({ mode }: { mode: main.LaunchMode }) {
+    const [snapshot, setSnapshot] = useState<main.DPSOverlaySnapshot | null>(null);
+    const [error, setError] = useState('');
+    const [expandedActors, setExpandedActors] = useState<Record<string, boolean>>({});
+    const [sessionResetting, setSessionResetting] = useState(false);
+
+    useEffect(() => {
+        WindowSetAlwaysOnTop(true);
+        let cancelled = false;
+        let loading = false;
+        const refresh = async () => {
+            if (loading || !mode.logPath) return;
+            loading = true;
+            try {
+                const next = await GetDPSOverlaySnapshot(mode.logPath);
+                if (!cancelled) {
+                    setSnapshot(next);
+                    setError('');
+                }
+            } catch (err: any) {
+                if (!cancelled) setError(String(err));
+            } finally {
+                loading = false;
+            }
+        };
+        void refresh();
+        const timer = window.setInterval(refresh, 1500);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [mode.logPath]);
+
+    const actors = [...(snapshot?.actors ?? [])]
+        .filter((actor) => (actor.dps ?? 0) > 0)
+        .sort((left, right) => (right.dps ?? 0) - (left.dps ?? 0));
+    const maxDPS = Math.max(1, ...actors.map((actor) => actor.dps ?? 0));
+
+    async function resetSessionFromOverlay() {
+        if (!mode.liveSession || sessionResetting) return;
+        try {
+            setSessionResetting(true);
+            setError('');
+            await RequestDPSOverlaySessionReset();
+            setSnapshot(null);
+            setExpandedActors({});
+        } catch (err: any) {
+            setError(`Session reset error: ${err}`);
+            setSessionResetting(false);
+        }
+    }
+
+    return (
+        <div className="dps-overlay-root">
+            <header className="dps-overlay-header">
+                <div className="dps-overlay-title">
+                    <span className="dps-live-dot" />
+                    <span>Session Overlay</span>
+                </div>
+                <div className="dps-overlay-controls">
+                    <button
+                        aria-label="Reset live session"
+                        disabled={!mode.liveSession || sessionResetting}
+                        onClick={resetSessionFromOverlay}
+                        title={mode.liveSession ? 'Restart session from now' : 'Session reset requires a running live tail'}
+                        type="button"
+                    >{sessionResetting ? '…' : '↻'}</button>
+                    <button aria-label="Minimize DPS overlay" onClick={() => WindowMinimise()} title="Minimize" type="button">_</button>
+                    <button aria-label="Close DPS overlay" onClick={() => Quit()} title="Close" type="button">×</button>
+                </div>
+            </header>
+            <div className="dps-overlay-metrics">
+                <div><span>Session DPS</span><strong>{(snapshot?.friendlyDps ?? 0).toFixed(1)}</strong></div>
+                <div><span>EXP / HR</span><strong>{(snapshot?.experiencePerHour ?? 0).toFixed(2)}%</strong></div>
+            </div>
+            <div className="dps-overlay-columns"><span>Actor</span><span>DPS</span></div>
+            <main className="dps-overlay-list">
+                {actors.length > 0 ? actors.map((actor, index) => {
+                    const expanded = !!expandedActors[actor.actor];
+                    const sources = [...(actor.sources ?? [])].sort((left, right) => (right.dps ?? 0) - (left.dps ?? 0));
+                    return (
+                        <section className="dps-overlay-actor-group" key={actor.actor}>
+                            <button
+                                aria-expanded={expanded}
+                                className="dps-overlay-row dps-overlay-row-button"
+                                onClick={() => setExpandedActors((current) => ({ ...current, [actor.actor]: !current[actor.actor] }))}
+                                title={`${expanded ? 'Hide' : 'Show'} ${actor.actor} damage sources`}
+                                type="button"
+                            >
+                                <span className="dps-overlay-bar" style={{ width: `${Math.max(3, ((actor.dps ?? 0) / maxDPS) * 100)}%` }} />
+                                <span className="dps-overlay-actor"><b>{index + 1}</b><i>{expanded ? 'v' : '>'}</i>{actor.actor}</span>
+                                <strong>{(actor.dps ?? 0).toFixed(1)}</strong>
+                            </button>
+                            {expanded && (
+                                <div className="dps-overlay-details">
+                                    <div className="dps-overlay-detail-row dps-overlay-detail-head"><span>Source</span><span>Damage</span><span>DPS</span></div>
+                                    {sources.length > 0 ? sources.map((source) => (
+                                        <div className="dps-overlay-detail-row" key={`${actor.actor}:${source.name}`}>
+                                            <span title={source.name}>{source.name}</span>
+                                            <span>{(source.damage ?? 0).toLocaleString()}</span>
+                                            <strong>{(source.dps ?? 0).toFixed(1)}</strong>
+                                        </div>
+                                    )) : <p className="dps-overlay-detail-empty">No source details available.</p>}
+                                </div>
+                            )}
+                        </section>
+                    );
+                }) : <p className="dps-overlay-empty">{error || 'Waiting for outgoing damage...'}</p>}
+            </main>
+            {error && actors.length > 0 && <p className="dps-overlay-error">Update error: {error}</p>}
+        </div>
+    );
+}
+
+function MainApp() {
     const [activeTab, setActiveTab] = useState<Tab>('summary');
     const [status, setStatus] = useState('No log loaded.');
     const [logFile, setLogFile] = useState('');
@@ -433,12 +571,16 @@ function App() {
     const [sessionSummary, setSessionSummary] = useState<any | null>(null);
     const [sessionMessage, setSessionMessage] = useState('No session loaded.');
     const [sessionRestarting, setSessionRestarting] = useState(false);
+    const [overlayLaunching, setOverlayLaunching] = useState(false);
     const [encounters, setEncounters] = useState<main.EncounterSummary[]>([]);
     const [combatMessage, setCombatMessage] = useState('No encounters loaded.');
     const [lootSummary, setLootSummary] = useState<main.LootSummary | null>(null);
     const [lootMessage, setLootMessage] = useState('No loot loaded.');
     const [lootMode, setLootMode] = useState<'npc' | 'item'>('npc');
     const [lootView, setLootView] = useState<'session' | 'historical_named'>('session');
+    const [lootSearch, setLootSearch] = useState('');
+    const [lootSort, setLootSort] = useState<LootSortState>({ key: 'drops', direction: 'desc' });
+    const [lootDetailSort, setLootDetailSort] = useState<LootDetailSortState>({ key: 'count', direction: 'desc' });
     const [historicalNamedLoot, setHistoricalNamedLoot] = useState<main.LootNPCSummary[]>([]);
     const [chatSummary, setChatSummary] = useState<main.ChatSummary | null>(null);
     const [chatMessage, setChatMessage] = useState('No chats loaded.');
@@ -990,6 +1132,22 @@ function App() {
             setSessionMessage(`Session restart error: ${err}`);
         } finally {
             setSessionRestarting(false);
+        }
+    }
+
+    async function openSessionDPSOverlay() {
+        if (!activeLogPath) {
+            setSessionMessage('Select an archive log or start live tail before opening the DPS overlay.');
+            return;
+        }
+        try {
+            setOverlayLaunching(true);
+            await OpenDPSOverlay(activeLogPath);
+            setSessionMessage('DPS overlay opened. Drag its header to position it over the game.');
+        } catch (err: any) {
+            setSessionMessage(`DPS overlay error: ${err}`);
+        } finally {
+            setOverlayLaunching(false);
         }
     }
 
@@ -1592,6 +1750,9 @@ function App() {
                 <div className="section-header panel-toolbar">
                     <span />
                     <div className="actions">
+                        <button className="btn" disabled={!activeLogPath || overlayLaunching} onClick={openSessionDPSOverlay} type="button">
+                            {overlayLaunching ? 'Opening Overlay...' : 'Pop Out DPS'}
+                        </button>
                         <button className="btn" disabled={!liveStatus?.running || sessionRestarting} onClick={restartLiveSession} type="button">
                             {sessionRestarting ? 'Restarting...' : 'Restart Session'}
                         </button>
@@ -1731,12 +1892,29 @@ function App() {
 
     function renderLoot() {
         const historical = lootView === 'historical_named';
-        const rows = historical ? historicalNamedLoot : lootMode === 'npc' ? lootSummary?.byNpc ?? [] : lootSummary?.byItem ?? [];
+        const byNPC = historical || lootMode === 'npc';
+        const sourceRows = historical ? historicalNamedLoot : byNPC ? lootSummary?.byNpc ?? [] : lootSummary?.byItem ?? [];
+        const query = lootSearch.trim().toLocaleLowerCase();
+        const rows = sortLootRows(filterLootRows(sourceRows, byNPC, query), byNPC, lootSort);
+        const visibleDrops = rows.reduce((total, row: any) => total + (row.totalDrops ?? 0), 0);
         return (
             <section className="loot-panel">
                 <div className="section-header panel-toolbar">
-                    <span />
-                    <button className="btn" onClick={() => historical ? refreshHistoricalNamedLoot() : refreshLootSummary()} type="button">Refresh Loot</button>
+                    <label className="loot-search-control">
+                        <span>Search item or NPC</span>
+                        <input
+                            aria-label="Search loot by item or NPC"
+                            onChange={(event) => setLootSearch(event.target.value)}
+                            placeholder="Try mote or blue diamond"
+                            type="search"
+                            value={lootSearch}
+                        />
+                        <small>{rows.length.toLocaleString()} group{rows.length === 1 ? '' : 's'} · {visibleDrops.toLocaleString()} drop{visibleDrops === 1 ? '' : 's'} shown</small>
+                    </label>
+                    <div className="actions">
+                        {lootSearch && <button className="btn" onClick={() => setLootSearch('')} type="button">Clear Search</button>}
+                        <button className="btn" onClick={() => historical ? refreshHistoricalNamedLoot() : refreshLootSummary()} type="button">Refresh Loot</button>
+                    </div>
                 </div>
                 <div className="segmented" role="tablist" aria-label="Loot history scope">
                     <button className={lootView === 'session' ? 'active' : ''} onClick={() => setLootView('session')} type="button">This Session</button>
@@ -1754,11 +1932,13 @@ function App() {
                 </div>}
                 <div className="loot-list">
                     <div className="loot-summary-row loot-head">
-                        <span>{historical || lootMode === 'npc' ? 'NPC' : 'Item'}</span>
-                        <span>Drops</span>
-                        <span>{historical || lootMode === 'npc' ? 'Items' : 'NPCs'}</span>
+                        <button className="sort-head" onClick={() => setLootSort(nextLootSort(lootSort, 'name'))} type="button">{byNPC ? 'NPC' : 'Item'} {lootSortArrow(lootSort, 'name')}</button>
+                        <button className="sort-head" onClick={() => setLootSort(nextLootSort(lootSort, 'drops'))} type="button">Drops {lootSortArrow(lootSort, 'drops')}</button>
+                        <button className="sort-head" onClick={() => setLootSort(nextLootSort(lootSort, 'related'))} type="button">{byNPC ? 'Items' : 'NPCs'} {lootSortArrow(lootSort, 'related')}</button>
                     </div>
-                    {rows.length === 0 ? <p className="empty compact-empty">{historical ? 'No historical named loot recorded.' : 'No corpse loot found.'}</p> : rows.map((row: any) => renderLootRow(row, historical))}
+                    {rows.length === 0
+                        ? <p className="empty compact-empty">{query ? `No loot matches "${lootSearch.trim()}".` : historical ? 'No historical named loot recorded.' : 'No corpse loot found.'}</p>
+                        : rows.map((row: any) => renderLootRow(row, historical, !!query))}
                 </div>
             </section>
         );
@@ -2187,12 +2367,12 @@ function App() {
         );
     }
 
-    function renderLootRow(row: any, historical = false) {
+    function renderLootRow(row: any, historical = false, forceExpanded = false) {
         const byNPC = historical || lootMode === 'npc';
         const key = historical ? `historical-npc:${row.npc}` : byNPC ? `npc:${row.npc}` : `item:${row.item}`;
-        const expanded = !!expandedLoot[key];
+        const expanded = forceExpanded || !!expandedLoot[key];
         const label = byNPC ? row.npc : row.item;
-        const detailRows = byNPC ? row.items ?? [] : row.npcs ?? [];
+        const detailRows = sortLootDetailRows(byNPC ? row.items ?? [] : row.npcs ?? [], lootDetailSort);
         return (
             <section className="loot-row" key={key}>
                 <button className="loot-summary-row" onClick={() => setExpandedLoot((current) => ({ ...current, [key]: !current[key] }))} type="button">
@@ -2208,7 +2388,10 @@ function App() {
                 )}
                 {expanded && (
                     <div className="loot-detail-list">
-                        <div className="loot-detail-row loot-head"><span>{byNPC ? 'Item' : 'NPC'}</span><span>Count</span></div>
+                        <div className="loot-detail-row loot-head">
+                            <button className="sort-head" onClick={() => setLootDetailSort(nextLootDetailSort(lootDetailSort, 'name'))} type="button">{byNPC ? 'Item' : 'NPC'} {lootDetailSortArrow(lootDetailSort, 'name')}</button>
+                            <button className="sort-head" onClick={() => setLootDetailSort(nextLootDetailSort(lootDetailSort, 'count'))} type="button">Count {lootDetailSortArrow(lootDetailSort, 'count')}</button>
+                        </div>
                         {detailRows.map((item: main.LootCount) => <div className={`loot-detail-row ${!byNPC ? 'loot-detail-action-row' : ''}`} key={`${key}:${item.name}`}>
                             <span>{item.name}{item.classification === 'named_npc' ? ' [Named NPC]' : ''}</span>
                             <span>{item.count.toLocaleString()}</span>
@@ -2507,6 +2690,74 @@ function keyLabel(key: SortKey) {
         case 'confidence': return 'Conf';
         default: return key[0].toUpperCase() + key.slice(1);
     }
+}
+
+function filterLootRows(rows: any[], byNPC: boolean, query: string): any[] {
+    if (!query) return [...rows];
+    return rows.flatMap((row) => {
+        const parentName = String(byNPC ? row.npc : row.item).toLocaleLowerCase();
+        const details: main.LootCount[] = byNPC ? row.items ?? [] : row.npcs ?? [];
+        const parentMatches = parentName.includes(query);
+        const matchingDetails = parentMatches ? details : details.filter((detail) => String(detail.name ?? '').toLocaleLowerCase().includes(query));
+        if (!parentMatches && matchingDetails.length === 0) return [];
+        if (parentMatches) return [{ ...row }];
+
+        const totalDrops = matchingDetails.reduce((total, detail) => total + (detail.count ?? 0), 0);
+        return byNPC
+            ? [{ ...row, items: matchingDetails, totalDrops, itemTypes: matchingDetails.length }]
+            : [{ ...row, npcs: matchingDetails, totalDrops, npcCount: matchingDetails.length }];
+    });
+}
+
+function sortLootRows(rows: any[], byNPC: boolean, sort: LootSortState): any[] {
+    return [...rows].sort((left, right) => {
+        const leftName = String(byNPC ? left.npc : left.item);
+        const rightName = String(byNPC ? right.npc : right.item);
+        let result = 0;
+        if (sort.key === 'drops') {
+            result = (left.totalDrops ?? 0) - (right.totalDrops ?? 0);
+        } else if (sort.key === 'related') {
+            result = (byNPC ? left.itemTypes ?? 0 : left.npcCount ?? 0) - (byNPC ? right.itemTypes ?? 0 : right.npcCount ?? 0);
+        } else {
+            result = leftName.toLocaleLowerCase().localeCompare(rightName.toLocaleLowerCase());
+        }
+        if (result === 0) result = leftName.localeCompare(rightName);
+        return sort.direction === 'asc' ? result : -result;
+    });
+}
+
+function nextLootSort(current: LootSortState, key: LootSortKey): LootSortState {
+    return current.key === key
+        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+        : { key, direction: key === 'name' ? 'asc' : 'desc' };
+}
+
+function lootSortArrow(current: LootSortState, key: LootSortKey) {
+    if (current.key !== key) return '';
+    return current.direction === 'asc' ? '^' : 'v';
+}
+
+function sortLootDetailRows(rows: main.LootCount[], sort: LootDetailSortState): main.LootCount[] {
+    return [...rows].sort((left, right) => {
+        const leftName = String(left.name ?? '');
+        const rightName = String(right.name ?? '');
+        let result = sort.key === 'count'
+            ? (left.count ?? 0) - (right.count ?? 0)
+            : leftName.toLocaleLowerCase().localeCompare(rightName.toLocaleLowerCase());
+        if (result === 0) result = leftName.localeCompare(rightName);
+        return sort.direction === 'asc' ? result : -result;
+    });
+}
+
+function nextLootDetailSort(current: LootDetailSortState, key: LootDetailSortKey): LootDetailSortState {
+    return current.key === key
+        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+        : { key, direction: key === 'name' ? 'asc' : 'desc' };
+}
+
+function lootDetailSortArrow(current: LootDetailSortState, key: LootDetailSortKey) {
+    if (current.key !== key) return '';
+    return current.direction === 'asc' ? '^' : 'v';
 }
 
 function sortPlannerRows<T extends PlannerRow>(rows: T[], sort: PlannerSortState): T[] {

@@ -9,8 +9,9 @@ The application is built with [Wails](https://wails.io/), Go, React, TypeScript,
 - Live log tailing from the current end of an `eqlog_*.txt` file
 - Full archived-log analysis
 - Session summaries, experience rate, milestones, and one-click session restarts
+- Compact always-on-top overlay with session DPS, experience rate, expandable actor details, and session reset
 - Combat encounters with outgoing damage, incoming damage, healing, sources, and timelines
-- Session loot grouped by NPC or item
+- Searchable, sortable session loot grouped by NPC or item
 - Persistent historical loot for manually or heuristically tagged named NPCs
 - Group, raid, OOC, shout, and channel chat summaries
 - Entity classification for players, pets, NPCs, and named NPCs

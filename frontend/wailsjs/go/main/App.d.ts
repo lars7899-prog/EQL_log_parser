@@ -14,7 +14,11 @@ export function GetChatSummary(arg1:string):Promise<main.ChatSummary>;
 
 export function GetCombatEncounters(arg1:string):Promise<Array<main.EncounterSummary>>;
 
+export function GetDPSOverlaySnapshot(arg1:string):Promise<main.DPSOverlaySnapshot>;
+
 export function GetHistoricalNamedLoot():Promise<Array<main.LootNPCSummary>>;
+
+export function GetLaunchMode():Promise<main.LaunchMode>;
 
 export function GetLiveTailStatus():Promise<main.LiveTailStatus>;
 
@@ -30,7 +34,11 @@ export function ImportEntitySeeds():Promise<main.SeedImportResult>;
 
 export function LoadSetupSettings():Promise<main.SetupSettings>;
 
+export function OpenDPSOverlay(arg1:string):Promise<void>;
+
 export function ReadDeadLetterTail(arg1:string):Promise<Array<string>>;
+
+export function RequestDPSOverlaySessionReset():Promise<void>;
 
 export function ResetCharacterDataFiles(arg1:string,arg2:string):Promise<Array<string>>;
 

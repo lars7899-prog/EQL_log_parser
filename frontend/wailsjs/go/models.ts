@@ -1,5 +1,5 @@
 export namespace main {
-	
+
 	export class BestFightDPSSummary {
 	    id: number;
 	    startTime: string;
@@ -7,11 +7,11 @@ export namespace main {
 	    damage: number;
 	    dps: number;
 	    durationSeconds: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BestFightDPSSummary(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -29,11 +29,11 @@ export namespace main {
 	    source: string;
 	    amount: number;
 	    details: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BiggestCritSummary(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.time = source["time"];
@@ -47,11 +47,11 @@ export namespace main {
 	export class SpellState {
 	    owned: boolean;
 	    bonusLevel: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SpellState(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owned = source["owned"];
@@ -61,11 +61,11 @@ export namespace main {
 	export class ClassProgress {
 	    primary: boolean;
 	    level: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ClassProgress(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.primary = source["primary"];
@@ -77,11 +77,11 @@ export namespace main {
 	    raceUnlocks?: Record<string, boolean>;
 	    deityUnlocks?: Record<string, boolean>;
 	    spellState?: Record<string, SpellState>;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CharacterData(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.classProgress = this.convertValues(source["classProgress"], ClassProgress, true);
@@ -228,6 +228,93 @@ export namespace main {
 		}
 	}
 	
+	export class DPSOverlaySource {
+	    name: string;
+	    damage: number;
+	    dps: number;
+
+	    static createFrom(source: any = {}) {
+	        return new DPSOverlaySource(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.damage = source["damage"];
+	        this.dps = source["dps"];
+	    }
+	}
+	export class DPSOverlayActor {
+	    actor: string;
+	    damage: number;
+	    dps: number;
+	    sources: DPSOverlaySource[];
+
+	    static createFrom(source: any = {}) {
+	        return new DPSOverlayActor(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.actor = source["actor"];
+	        this.damage = source["damage"];
+	        this.dps = source["dps"];
+	        this.sources = this.convertValues(source["sources"], DPSOverlaySource);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DPSOverlaySnapshot {
+	    friendlyDps: number;
+	    experiencePerHour: number;
+	    actors: DPSOverlayActor[];
+
+	    static createFrom(source: any = {}) {
+	        return new DPSOverlaySnapshot(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.friendlyDps = source["friendlyDps"];
+	        this.experiencePerHour = source["experiencePerHour"];
+	        this.actors = this.convertValues(source["actors"], DPSOverlayActor);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
 	export class EncounterSourceInstance {
 	    time: string;
 	    target: string;
@@ -462,6 +549,26 @@ export namespace main {
 	        this.classification = source["classification"];
 	        this.confidence = source["confidence"];
 	        this.source = source["source"];
+	    }
+	}
+	export class LaunchMode {
+	    overlay: boolean;
+	    logPath: string;
+	    afterRawLineId: number;
+	    controlFile: string;
+	    liveSession: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new LaunchMode(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.overlay = source["overlay"];
+	        this.logPath = source["logPath"];
+	        this.afterRawLineId = source["afterRawLineId"];
+	        this.controlFile = source["controlFile"];
+	        this.liveSession = source["liveSession"];
 	    }
 	}
 	export class LiveTailStatus {
@@ -979,4 +1086,3 @@ export namespace main {
 	}
 
 }
-
